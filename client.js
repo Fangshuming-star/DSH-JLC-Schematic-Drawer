@@ -2,10 +2,8 @@
  * Client half: a full panel in the left sidebar list (same placement pattern as
  * PCB Forge), organized as graphical cards:
  *
- *   hero（分数 + 通过分） / 本轮结果 / 审核设置 / 审核对象 / 问题与建议 / 图纸预览 / 项目记录
- *
- * The pass score is the hero control, not a stray input: it is the number the
- * whole gate turns on.
+ *   Hero（分数 + 通过分 + 档位） / 分数趋势 / 本轮结果 / 审核设置 /
+ *   审核对象 / 问题与建议（可转待办） / 图纸预览 / 按页汇总 / 项目记录（可导出）
  */
 window.__ModuleLoader__.load({
   id: 'dsh-jlc-schematic-drawer',
@@ -13,8 +11,8 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const ROUTE = '/api/jlc-sch';
+    const PRESETS = [{ label: '草稿', value: 85 }, { label: '送审', value: 92 }, { label: '投板', value: 95 }];
 
-    // 规则说明：面板里每条问题都要让人看懂“这是什么、要不要改”
     const RULE_HELP = {
       'H-COMP-OVERLAP': '器件本体互相压住，必须挪开',
       'H-WIRE-BODY': '导线穿过器件本体，必须改线',
@@ -43,18 +41,33 @@ window.__ModuleLoader__.load({
     const page = { display: 'flex', flexDirection: 'column', gap: 12, padding: 16, height: '100%', boxSizing: 'border-box', overflow: 'auto', color: 'inherit', font: '13px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif' };
     const row = { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' };
     const card = { border: '1px solid var(--dsh-border-color, rgba(127,127,127,.3))', borderRadius: 12, padding: '12px 14px', background: 'var(--dsh-panel-bg, rgba(127,127,127,.05))' };
-    const cardHead = { display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8 };
+    const cardHead = { display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8, flexWrap: 'wrap' };
     const cardTitle = { fontWeight: 650, fontSize: 14 };
     const cardHint = { opacity: 0.6, fontSize: 12 };
-    const btn = { padding: '5px 14px', borderRadius: 8, cursor: 'pointer', border: '1px solid var(--dsh-border-color, rgba(127,127,127,.45))', background: 'transparent', color: 'inherit', font: 'inherit' };
+    const btn = { padding: '5px 12px', borderRadius: 8, cursor: 'pointer', border: '1px solid var(--dsh-border-color, rgba(127,127,127,.45))', background: 'transparent', color: 'inherit', font: 'inherit' };
     const btnPrimary = { ...btn, background: 'var(--dsh-accent-color, #247bbf)', borderColor: 'transparent', color: '#fff', fontWeight: 600 };
     const chip = (text, color) => h('span', { style: { padding: '0 8px', borderRadius: 999, fontSize: 12, color: '#fff', background: color } }, text);
-    const meter = (score, threshold) => {
-      const pct = Math.max(0, Math.min(100, score));
-      return h('div', { style: { position: 'relative', height: 10, borderRadius: 999, background: 'var(--dsh-border-color, rgba(127,127,127,.25))', overflow: 'hidden', marginTop: 10 } },
-        h('div', { style: { width: `${pct}%`, height: '100%', background: pct >= threshold ? '#2e7d32' : '#e08a00' } }),
-        h('div', { title: `通过分 ${threshold}`, style: { position: 'absolute', left: `calc(${threshold}% - 1px)`, top: -2, bottom: -2, width: 2, background: 'currentColor', opacity: 0.55 } }));
-    };
+    const pct = (v) => Math.max(0, Math.min(100, Number(v) || 0));
+
+    const meter = (score, threshold) => h('div', { style: { position: 'relative', height: 10, borderRadius: 999, background: 'var(--dsh-border-color, rgba(127,127,127,.25))', overflow: 'hidden', marginTop: 10 } },
+      h('div', { style: { width: `${pct(score)}%`, height: '100%', background: pct(score) >= threshold ? '#2e7d32' : '#e08a00' } }),
+      h('div', { title: `通过分 ${threshold}`, style: { position: 'absolute', left: `calc(${pct(threshold)}% - 1px)`, top: -2, bottom: -2, width: 2, background: 'currentColor', opacity: 0.55 } }));
+
+    /** 最近 N 次的迷你折线：横轴时间、纵轴分数，虚线为通过分 */
+    function Sparkline({ entries, threshold, width = 320, height = 64 }) {
+      if (!entries.length) return h('div', { style: cardHint }, '还没有数据点。');
+      const pts = entries.slice(-12);
+      const stepX = pts.length > 1 ? (width - 8) / (pts.length - 1) : 0;
+      const y = (v) => height - 8 - (pct(v) / 100) * (height - 16);
+      const coords = pts.map((p, i) => [4 + i * stepX, y(p.score)]);
+      const line = coords.map(([x, yy]) => `${x.toFixed(1)},${yy.toFixed(1)}`).join(' ');
+      const ty = y(threshold);
+      return h('svg', { width: '100%', height, viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': '分数趋势' },
+        h('line', { x1: 4, x2: width - 4, y1: ty, y2: ty, stroke: 'currentColor', strokeOpacity: 0.35, strokeDasharray: '4 4', strokeWidth: 1 }),
+        h('polyline', { points: line, fill: 'none', stroke: '#247bbf', strokeWidth: 2, strokeLinejoin: 'round' }),
+        coords.map(([x, yy], i) => h('circle', { key: i, cx: x, cy: yy, r: 2.6, fill: pts[i].score >= threshold ? '#2e7d32' : '#e08a00' })),
+      );
+    }
 
     async function getState() {
       const res = await fetch(`${ROUTE}/state`, { headers: { accept: 'application/json' } });
@@ -65,6 +78,21 @@ window.__ModuleLoader__.load({
       const res = await fetch(`${ROUTE}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
       return res.json();
     }
+    async function copyText(text) {
+      try {
+        if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
+      } catch { /* 落到下面的兜底 */ }
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return ok;
+      } catch {
+        return false;
+      }
+    }
 
     function Panel() {
       const [state, setState] = React.useState(null);
@@ -72,6 +100,7 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(false);
       const [path, setPath] = React.useState('');
       const [selectedId, setSelectedId] = React.useState(null);
+      const [toast, setToast] = React.useState('');
 
       const refresh = React.useCallback(async () => {
         try {
@@ -89,6 +118,12 @@ window.__ModuleLoader__.load({
         const id = setInterval(() => void refresh(), 10000);
         return () => clearInterval(id);
       }, [refresh]);
+
+      React.useEffect(() => {
+        if (!toast) return undefined;
+        const id = setTimeout(() => setToast(''), 2600);
+        return () => clearTimeout(id);
+      }, [toast]);
 
       const patch = async (body) => {
         setBusy(true);
@@ -115,11 +150,7 @@ window.__ModuleLoader__.load({
       const threshold = state?.threshold ?? 95;
       const history = state?.history || [];
       const selected = selectedId ? history.find((x) => x.id === selectedId) : state?.last;
-      const last = state?.last;
-      const score = selected?.score;
-      const passed = selected ? selected.hard === 0 && selected.score >= threshold : false;
 
-      // 按规则汇总问题，便于按类修
       const groups = React.useMemo(() => {
         const map = new Map();
         for (const f of selected?.findings || []) {
@@ -132,30 +163,78 @@ window.__ModuleLoader__.load({
         return [...map.values()].sort((a, b) => (a.severity === b.severity ? b.count - a.count : a.severity === 'hard' ? -1 : 1));
       }, [selected]);
 
+      const perPage = React.useMemo(() => {
+        const map = new Map();
+        for (const item of history) {
+          const key = item.path;
+          const cur = map.get(key);
+          if (!cur) map.set(key, { path: key, file: item.file, best: item.score, latest: item.score, latestAt: item.at, runs: 1 });
+          else {
+            cur.runs += 1;
+            if (item.score > cur.best) cur.best = item.score;
+            if (new Date(item.at) > new Date(cur.latestAt)) { cur.latest = item.score; cur.latestAt = item.at; cur.file = item.file; }
+          }
+        }
+        return [...map.values()].sort((a, b) => new Date(b.latestAt) - new Date(a.latestAt));
+      }, [history]);
+
+      const todoFor = async (g) => {
+        const lines = [
+          `请按核查建议修改这页原理图：${selected?.path || ''}`,
+          `目标：硬违规 0，分数 ≥ ${threshold}。改完再跑一次 jlc_schematic_verify。`,
+          '',
+          `- [${g.rule}] ${g.sample}${g.count > 1 ? `（同类共 ${g.count} 处）` : ''}`,
+        ];
+        const ok = await copyText(lines.join('\n'));
+        setToast(ok ? '已复制待办文本，直接粘给 AI 即可' : '复制失败，请手动选中文本');
+      };
+
       return h('div', { style: page },
 
-        /* ── Hero：分数与通过分 ── */
+        /* ── Hero ── */
         h('div', { style: { ...card, padding: '16px 18px' } },
           h('div', { style: { ...row, gap: 16 } },
             h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8 } },
-              h('div', { style: { fontSize: 40, fontWeight: 750, lineHeight: 1 } }, score != null ? score.toFixed(1) : '—'),
+              h('div', { style: { fontSize: 42, fontWeight: 750, lineHeight: 1 } }, selected ? selected.score.toFixed(1) : '—'),
               h('div', { style: { opacity: 0.6 } }, '/ 100'),
             ),
-            selected ? chip(passed ? 'PASS' : 'FAIL', passed ? '#2e7d32' : '#b3261e') : chip('未审核', '#6b7280'),
+            selected ? chip(selected.hard === 0 && selected.score >= threshold ? 'PASS' : 'FAIL',
+              selected.hard === 0 && selected.score >= threshold ? '#2e7d32' : '#b3261e') : chip('未审核', '#6b7280'),
             h('div', { style: { flex: 1 } }),
-            h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 } },
+            h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 } },
               h('label', { style: { ...row, gap: 8 } },
                 h('span', { style: { fontWeight: 600 } }, '通过分'),
                 h('input', {
                   type: 'number', min: 0, max: 100, value: threshold, disabled: busy,
-                  style: { width: 84, padding: '6px 10px', fontSize: 22, fontWeight: 700, textAlign: 'center', borderRadius: 10 },
+                  style: { width: 88, padding: '6px 10px', fontSize: 24, fontWeight: 700, textAlign: 'center', borderRadius: 10 },
                   onChange: (e) => void patch({ threshold: Number(e.target.value) }),
                 }),
               ),
               h('span', { style: { ...cardHint, fontSize: 11 } }, '≥ 该分且硬违规为 0 才放行'),
             ),
           ),
-          score != null ? meter(score, threshold) : null,
+          selected ? meter(selected.score, threshold) : null,
+          h('div', { style: { ...row, gap: 6, marginTop: 10 } },
+            h('span', { style: cardHint }, '档位：'),
+            PRESETS.map((p) => h('button', {
+              key: p.value, style: { ...btn, padding: '2px 10px', fontWeight: threshold === p.value ? 700 : 400, borderColor: threshold === p.value ? 'var(--dsh-accent-color, #247bbf)' : undefined },
+              disabled: busy, onClick: () => void patch({ threshold: p.value }),
+            }, `${p.label} ${p.value}`)),
+            h('span', { style: { flex: 1 } }),
+            h('a', { href: `${ROUTE}/export.csv`, download: true, style: { opacity: 0.75 } }, '导出 CSV'),
+            h('span', { style: { opacity: 0.3 } }, '·'),
+            h('a', { href: `${ROUTE}/export.md`, download: true, style: { opacity: 0.75 } }, '导出 Markdown'),
+          ),
+        ),
+
+        /* ── 分数趋势 ── */
+        h('div', { style: card },
+          h('div', { style: cardHead },
+            h('span', { style: cardTitle }, '分数趋势'),
+            h('span', { style: cardHint }, `最近 ${Math.min(12, history.length)} 次；虚线为通过分 ${threshold}`)),
+          h(Sparkline, { entries: history.slice(0, 12).reverse(), threshold }),
+          history.length ? h('div', { style: { ...cardHint, marginTop: 4 } },
+            `最低 ${Math.min(...history.slice(0, 12).map((x) => x.score)).toFixed(1)} · 最高 ${Math.max(...history.slice(0, 12).map((x) => x.score)).toFixed(1)}`) : null,
         ),
 
         /* ── 本轮结果 ── */
@@ -211,7 +290,7 @@ window.__ModuleLoader__.load({
         h('div', { style: card },
           h('div', { style: cardHead }, h('span', { style: cardTitle }, '问题与建议'), h('span', { style: cardHint }, groups.length ? `共 ${groups.length} 类，按严重度排序` : '暂无问题')),
           groups.length === 0 ? h('div', { style: cardHint }, '这一页没有报出问题（或还没审核）。') : null,
-          groups.map((g) => h('div', { key: g.rule, style: { ...row, alignItems: 'flex-start', padding: '6px 0', borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.18))' } },
+          groups.map((g) => h('div', { key: g.rule, style: { display: 'flex', alignItems: 'flex-start', gap: 10, padding: '8px 0', borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.18))' } },
             chip(g.severity === 'hard' ? '硬' : '软', g.severity === 'hard' ? '#b3261e' : '#8a6d00'),
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: row },
@@ -221,7 +300,9 @@ window.__ModuleLoader__.load({
               h('div', { style: cardHint }, ruleHelp(g.rule)),
               h('div', { style: { fontSize: 12, opacity: 0.8 } }, g.sample),
             ),
+            h('button', { style: { ...btn, padding: '2px 8px', fontSize: 12 }, onClick: () => void todoFor(g) }, '转待办'),
           )),
+          toast ? h('div', { style: { ...cardHint, color: '#2e7d32', marginTop: 4 } }, toast) : null,
         ),
 
         /* ── 预览 ── */
@@ -239,13 +320,26 @@ window.__ModuleLoader__.load({
             h('a', { href: `${ROUTE}/report.json?id=${encodeURIComponent(selected.id)}`, target: '_blank', rel: 'noreferrer', style: { opacity: 0.75 } }, '打开完整报告 JSON')) : null,
         ),
 
+        /* ── 按页汇总 ── */
+        h('div', { style: card },
+          h('div', { style: cardHead }, h('span', { style: cardTitle }, '按页汇总'), h('span', { style: cardHint }, '同一页只看最佳与最近，不看流水账')),
+          perPage.length === 0 ? h('div', { style: cardHint }, '还没有记录。') : null,
+          perPage.slice(0, 10).map((p) => h('div', { key: p.path, style: { ...row, padding: '6px 0', borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.18))' } },
+            h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, p.file),
+            h('span', { style: { opacity: 0.65, fontSize: 12 } }, `${p.runs} 次`),
+            h('span', { style: { fontWeight: 600 } }, `最近 ${p.latest.toFixed(1)}`),
+            h('span', { style: { opacity: 0.75 } }, `最佳 ${p.best.toFixed(1)}`),
+            chip(p.best >= threshold ? '达标' : '未达标', p.best >= threshold ? '#2e7d32' : '#8a6d00'),
+          )),
+        ),
+
         /* ── 项目记录 ── */
         h('div', { style: card },
           h('div', { style: cardHead },
             h('span', { style: cardTitle }, '项目记录'),
             h('span', { style: cardHint }, history.length ? `最近 ${history.length} 次（保留 50 条）` : '审核过的页会记在这里')),
           history.length === 0 ? h('div', { style: cardHint }, '还没有记录。') : null,
-          history.map((item) => {
+          history.slice(0, 12).map((item) => {
             const ok = item.hard === 0 && item.score >= threshold;
             const active = selected?.id === item.id;
             return h('button', {
@@ -273,9 +367,29 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /** 侧栏图标：有未修硬违规时带红点 */
     function DrawerIcon() {
-      return h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': true },
-        h('path', { d: 'M2 3h5v1.8H3.8v4.4H2V3zm12 0v6.2h-1.8V4.8H9V3h5zM2 13V8.6h1.8v2.6H7V13H2zm12 0H9v-1.8h3.2V8.6H14V13zM5.6 7.2h4.8v1.6H5.6V7.2z' }));
+      const [alert, setAlert] = React.useState(false);
+      React.useEffect(() => {
+        let alive = true;
+        const tick = async () => {
+          try {
+            const s = await getState();
+            if (alive) setAlert((s?.last?.hard ?? 0) > 0);
+          } catch { /* 忽略 */ }
+        };
+        void tick();
+        const id = setInterval(() => void tick(), 15000);
+        return () => { alive = false; clearInterval(id); };
+      }, []);
+      return h('div', { style: { position: 'relative', display: 'inline-flex' } },
+        h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': true },
+          h('path', { d: 'M2 3h5v1.8H3.8v4.4H2V3zm12 0v6.2h-1.8V4.8H9V3h5zM2 13V8.6h1.8v2.6H7V13H2zm12 0H9v-1.8h3.2V8.6H14V13zM5.6 7.2h4.8v1.6H5.6V7.2z' })),
+        alert ? h('span', {
+          title: '有未修的硬违规',
+          style: { position: 'absolute', right: -3, top: -3, width: 7, height: 7, borderRadius: 999, background: '#b3261e', boxShadow: '0 0 0 2px var(--dsh-panel-bg, #fff)' },
+        }) : null,
+      );
     }
 
     return {

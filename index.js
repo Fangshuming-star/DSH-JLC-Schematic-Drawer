@@ -207,6 +207,47 @@ export function apply(ctx) {
       });
     }, 'jlc-sch: preview route');
 
+    add(`${ROUTE}/export.csv`, ['GET'], async () => {
+      const current = loadState();
+      const esc = (v) => {
+        const t = String(v ?? '');
+        return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+      };
+      const head = ['time', 'file', 'path', 'verdict', 'score', 'threshold', 'passed', 'hard', 'soft', 'ms', 'by_rule'];
+      const rows = [head.join(',')];
+      for (const h of current.history) {
+        rows.push([
+          h.at, h.file, h.path, h.verdict, h.score, h.threshold,
+          h.passed ? 'PASS' : 'FAIL', h.hard, h.soft, h.durationMs ?? '',
+          Object.entries(h.byRule || {}).map(([k, v]) => `${k}:${v}`).join(' '),
+        ].map(esc).join(','));
+      }
+      return new Response('\ufeff' + rows.join('\r\n'), {
+        status: 200,
+        headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="jlc-schematic-history.csv"' },
+      });
+    }, 'jlc-sch: export csv route');
+
+    add(`${ROUTE}/export.md`, ['GET'], async () => {
+      const current = loadState();
+      const lines = [
+        '# 嘉立创原理图核查记录',
+        '',
+        `- 通过分：${current.threshold}（硬违规必须为 0）`,
+        `- 记录数：${current.history.length}`,
+        '',
+        '| 时间 | 页面 | 判定 | 分数 | 硬 | 软 | 耗时 |',
+        '| --- | --- | --- | --- | --- | --- | --- |',
+      ];
+      for (const h of current.history) {
+        lines.push(`| ${new Date(h.at).toLocaleString()} | ${h.file} | ${h.verdict.toUpperCase()} | ${h.score} | ${h.hard} | ${h.soft} | ${h.durationMs ?? '—'} ms |`);
+      }
+      return new Response(lines.join('\n'), {
+        status: 200,
+        headers: { 'content-type': 'text/markdown; charset=utf-8', 'content-disposition': 'attachment; filename="jlc-schematic-history.md"' },
+      });
+    }, 'jlc-sch: export md route');
+
     add(`${ROUTE}/report.json`, ['GET'], async (request) => {
       const current = loadState();
       const wanted = new URL(request.url).searchParams.get('id');
