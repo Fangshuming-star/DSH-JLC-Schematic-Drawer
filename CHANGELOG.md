@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.4
+
+- 修复工具注册失败：`output.schema.type` 原写 `json`（非法 JSON Schema 类型），改为 `object`。这是市场安装后工具不可用的直接原因。
+- 同版本推荐只保留一个安装源（profile 安装 或 市场热挂），双源会因 `Fetch route already registered` 让插件加载失败。
+
 ## 0.7.3
 
 - 修复市场安装后工具消失：不再 `import('@deepseek-ai/dsh-tools')`（打包环境解析不到），改为手写完整 JSON Schema 注册工具。

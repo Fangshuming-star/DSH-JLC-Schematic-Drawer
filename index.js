@@ -390,7 +390,7 @@ export function apply(ctx) {
         required: ['path'],
         additionalProperties: false,
       },
-      output: { schema: { type: 'json' }, render: jsonOutput },
+      output: { schema: { type: 'object' }, render: jsonOutput },
       execute: async (args) => {
         const current = loadState();
         const result = runVerify(args.path, current);
@@ -432,7 +432,7 @@ export function apply(ctx) {
         required: ['action'],
         additionalProperties: false,
       },
-      output: { schema: { type: 'json' }, render: jsonOutput },
+      output: { schema: { type: 'object' }, render: jsonOutput },
       execute: async (args) => {
         const current = loadState();
         if (args.action === 'done') {

@@ -31,6 +31,11 @@ dsh plugin add ./plugin      # 或在 DSH「插件 → 添加插件」选本目�
 
 环境变量 `JLC_SCH_PYTHON` 可指定 Python 解释器（默认 `python`）。
 
+## 配合 AI 使用的提示词
+
+- `prompts/通用-画原理图必用插件.md`：任何会话开头贴一次，AI 画图即走核查闭环。
+- `prompts/RevE-17页修复提示词.md`：针对 RevE 项目的逐页修复指令（含基线数据与修法）。
+
 ## 目录
 
 ```
@@ -44,6 +49,11 @@ engine/README.md         # 引擎自身的说明与 CLI 用法
 RELEASE.md               # 发版/上市场步骤
 AGENTS.md                # AI 必须遵守的核查闭环
 ```
+
+## 配合 AI 使用的提示词
+
+- `prompts/通用-画原理图必用插件.md`：任何会话开头贴一次，AI 画图即走核查闭环。
+- `prompts/RevE-17页修复提示词.md`：针对 RevE 项目的逐页修复指令（含基线数据与修法）。
 
 ## 目录（旧）
 
