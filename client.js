@@ -441,7 +441,8 @@ window.__ModuleLoader__.load({
         const tick = async () => {
           try {
             const s = await getState();
-            if (alive) setAlert((s?.last?.hard ?? 0) > 0);
+            const pending = (s?.todos || []).filter((t) => !t.done).length;
+            if (alive) setAlert(pending > 0);
           } catch { /* 忽略 */ }
         };
         void tick();
@@ -452,7 +453,7 @@ window.__ModuleLoader__.load({
         h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': true },
           h('path', { d: 'M2 3h5v1.8H3.8v4.4H2V3zm12 0v6.2h-1.8V4.8H9V3h5zM2 13V8.6h1.8v2.6H7V13H2zm12 0H9v-1.8h3.2V8.6H14V13zM5.6 7.2h4.8v1.6H5.6V7.2z' })),
         alert ? h('span', {
-          title: '有未修的硬违规',
+          title: '有未完成的待办',
           style: { position: 'absolute', right: -3, top: -3, width: 7, height: 7, borderRadius: 999, background: '#b3261e', boxShadow: '0 0 0 2px var(--dsh-panel-bg, #fff)' },
         }) : null,
       );
