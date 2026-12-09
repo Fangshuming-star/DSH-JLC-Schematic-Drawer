@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="JLC schematic drawer">
+  <rect x="2" y="2" width="60" height="60" rx="12" fill="#0f2a43"/>
+  <path d="M12 40h10V24h12v16h10V30h8" fill="none" stroke="#59c2ff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="12" cy="40" r="3.2" fill="#ffd166"/>
+  <circle cx="52" cy="30" r="3.2" fill="#ffd166"/>
+  <path d="M30 24v-6h10" fill="none" stroke="#7fe0a2" stroke-width="2.2" stroke-linecap="round"/>
+  <circle cx="40" cy="18" r="2.6" fill="#7fe0a2"/>
+</svg>

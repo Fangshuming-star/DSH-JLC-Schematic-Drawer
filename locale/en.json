@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "JLC schematic drawer",
+    "description": "Reviews AI-drawn EasyEDA Pro schematics, shows the verdict and score in a panel, and auto-accepts a drawing once it reaches your pass threshold.",
+    "detail": "docs/DETAIL.md"
+  }
+}

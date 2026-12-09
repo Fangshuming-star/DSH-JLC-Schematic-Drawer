@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
+  <rect width="640" height="360" fill="#0d1b26"/>
+  <g stroke="#59c2ff" stroke-width="2" fill="none">
+    <path d="M60 120h120v60h120"/>
+    <path d="M300 180h90v-50h90"/>
+    <path d="M60 250h420"/>
+  </g>
+  <g fill="#16283a" stroke="#7fe0a2" stroke-width="2">
+    <rect x="200" y="150" width="90" height="60" rx="6"/>
+    <rect x="420" y="100" width="70" height="30" rx="4"/>
+    <rect x="510" y="150" width="70" height="30" rx="4"/>
+  </g>
+  <g fill="#ffd166">
+    <circle cx="60" cy="120" r="4"/><circle cx="60" cy="250" r="4"/>
+    <circle cx="590" cy="180" r="4"/>
+  </g>
+  <g fill="#cfe6f7" font-family="system-ui, sans-serif" font-size="14">
+    <text x="32" y="46">JLC schematic drawer · 面板示意</text>
+    <text x="222" y="186" font-size="13">U2</text>
+    <text x="430" y="120" font-size="12">R20</text>
+    <text x="518" y="170" font-size="12">R40</text>
+    <text x="470" y="300" fill="#7fe0a2" font-size="16">PASS 96.0</text>
+  </g>
+</svg>

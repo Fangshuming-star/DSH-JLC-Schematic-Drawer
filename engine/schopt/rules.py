@@ -1,0 +1,831 @@
+"""审核规则集。
+
+设计原则（与方案一致）：
+  * 本模块只「发现并报错」，不做自动修正；修正责任在上游 AI。
+  * 双层几何：器件主体 body 为硬禁止区；主体外扩 corridor 为软惩戒区，
+    引脚引出线允许穿过走廊。
+  * 硬违规 = 必须修；软违规 = 扣分项，汇总成「可优化项」。
+"""
+from __future__ import annotations
+
+import math
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field, asdict
+from typing import Any, Iterable
+
+from .geometry import (Rect, point_on_segment, polyline_bends, polyline_segments,
+                       segment_rect_penetration, segments_cross, parallel_overlap)
+from .model import Component, Label, Manifest, Wire
+from .easyeda import _nonpart
+
+HARD = "hard"
+SOFT = "soft"
+
+
+@dataclass
+class RulesConfig:
+    corridor: float = 4.0
+    min_comp_gap: float = 12.0
+    min_overlap_area: float = 1.0
+    wire_body_tolerance: float = 2.0
+    label_overlap_tolerance: float = 0.5
+    label_hard_ratio: float = 0.25
+    max_bends_per_wire: int = 4
+    max_bends_per_net: int = 8
+    parallel_spacing: float = 8.0
+    grid_tolerance: float = 0.05
+    align_tolerance: float = 2.0
+    page_margin: float = 10.0
+    max_crossings: int = 40
+    pin_float_severity: str = SOFT
+    check_off_page: bool = True
+    weight: dict[str, float] = field(default_factory=lambda: {
+        "S-COMP-TIGHT": 2.0,
+        "S-WIRE-CORRIDOR": 1.0,
+        "S-LABEL-COMP": 1.5,
+        "S-LABEL-LABEL": 1.5,
+        "S-BENDS": 1.5,
+        "S-PARALLEL": 1.5,
+        "S-CROSS": 1.0,
+        "S-GRID": 1.0,
+        "S-LABEL-WIRE": 2.0,
+        "S-PIN-FLOAT": 1.0,
+        "S-MISALIGNED": 0.5,
+        "S-LABEL-HEAVY": 1.0,
+        "S-LABEL-REDUNDANT": 1.0,
+        "S-PLACEMENT-GAIN": 0.5,
+        "S-MODULE-SPARSE": 0.5,
+    })
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d.pop("weight", None)
+        return d
+
+    @classmethod
+    def from_dict(cls, d: dict | None) -> "RulesConfig":
+        d = d or {}
+        known = {f for f in cls.__dataclass_fields__ if f != "weight"}
+        kw = {k: v for k, v in d.items() if k in known}
+        return cls(**kw)
+
+
+@dataclass
+class Finding:
+    rule: str
+    severity: str
+    message: str
+    elements: list[dict[str, Any]] = field(default_factory=list)
+    geometry: dict[str, Any] = field(default_factory=dict)
+    suggest: list[str] = field(default_factory=list)
+    penalty: float = 0.0
+
+    def key(self) -> tuple:
+        ids = tuple(sorted(str(e.get("id", "")) for e in self.elements))
+        return (self.rule, ids, self.message)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rule": self.rule, "severity": self.severity, "message": self.message,
+            "elements": self.elements, "geometry": self.geometry,
+            "suggest": self.suggest, "penalty": round(self.penalty, 2),
+        }
+
+
+# ---------------------------------------------------------------- 元素无关的辅助
+
+def _el(kind: str, ident: str, **kw) -> dict[str, Any]:
+    d = {"kind": kind, "id": ident}
+    d.update({k: v for k, v in kw.items() if v is not None})
+    return d
+
+
+def _box(r: Rect) -> list[float]:
+    return r.as_box()
+
+
+def _mtv_with_sign(a: Rect, b: Rect) -> tuple[str, float]:
+    """返回把 a 沿轴移动多少（带方向符号）可脱离 b。"""
+    options: list[tuple[str, float]] = [
+        ("X", b.x1 - a.x2), ("X", b.x2 - a.x1),
+        ("Y", b.y1 - a.y2), ("Y", b.y2 - a.y1),
+    ]
+    axis, delta = min(options, key=lambda t: abs(t[1]))
+    return axis, delta
+
+
+def _comp_el(c: Component) -> dict[str, Any]:
+    return _el("component", c.id, ref=c.ref, part=c.part,
+               bbox=_box(c.body) if c.body else None,
+               x=round(c.x, 2), y=round(c.y, 2), module=c.module)
+
+
+# ---------------------------------------------------------------- 各规则
+
+def check_component_overlap(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    out: list[Finding] = []
+    items = [(c, c.body) for c in man.components if c.body and not _nonpart(c)]
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            a, ra = items[i]
+            b, rb = items[j]
+            area = ra.intersect_area(rb)
+            if area <= cfg.min_overlap_area:
+                continue
+            axis, delta = _mtv_with_sign(ra, rb)
+            out.append(Finding(
+                rule="H-COMP-OVERLAP", severity=HARD,
+                message=f"器件 {a.ref} 与 {b.ref} 的符号主体重叠 {area:.1f} 单位²",
+                elements=[_comp_el(a), _comp_el(b)],
+                geometry={"axis": axis, "min_translate": round(abs(delta), 2),
+                          "overlap_area": round(area, 2), "a": _box(ra), "b": _box(rb)},
+                suggest=[f"将 {a.ref} 沿 {axis} 轴平移 {abs(delta):.1f} 单位"
+                         f"（{abs(delta) * man.unit_mils:.0f} mil）可完全分开",
+                         f"若 {a.ref} 与 {b.ref} 属不同功能岛，应先拉开分区列间距"],
+            ))
+    return out
+
+
+def check_component_tight(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """同一功能岛内器件贴得过近（软）。"""
+    out: list[Finding] = []
+    items = [(c, c.body) for c in man.components
+             if c.body and not _nonpart(c) and len(c.pins) > 1]
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            a, ra = items[i]
+            b, rb = items[j]
+            if a.module and b.module and a.module != b.module:
+                continue
+            g = ra.gap(rb)
+            if g <= 0 or g >= cfg.min_comp_gap:
+                continue
+            out.append(Finding(
+                rule="S-COMP-TIGHT", severity=SOFT,
+                message=f"{a.ref} 与 {b.ref} 间距 {g:.1f} 单位，小于 {cfg.min_comp_gap:.0f}",
+                elements=[_comp_el(a), _comp_el(b)],
+                geometry={"gap": round(g, 2)},
+                suggest=[f"拉开 {cfg.min_comp_gap - g:.1f} 单位以上，便于画出引线与标号"],
+                penalty=cfg.weight["S-COMP-TIGHT"],
+            ))
+    return out
+
+
+def _wire_owner_ids(man: Manifest) -> dict[str, set[str]]:
+    """每条导线所连的器件 id。
+
+    引脚落在导线顶点上即算相连（EDA 布线在交汇处会打断导线，顶点足够覆盖）；
+    用坐标哈希索引，150 器件规模下毫秒级完成。
+    """
+    owner: dict[str, set[str]] = defaultdict(set)
+    index: dict[tuple[int, int], list[tuple[str, tuple[float, float]]]] = defaultdict(list)
+    cell = 1.0
+    for c in man.components:
+        for p in c.pins:
+            index[(int(p.at[0] // cell), int(p.at[1] // cell))].append((c.id, p.at))
+    for w in man.wires:
+        for x, y in w.points:
+            cx, cy = int(x // cell), int(y // cell)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for cid, at in index.get((cx + dx, cy + dy), ()):
+                        if abs(at[0] - x) <= 0.6 and abs(at[1] - y) <= 0.6:
+                            owner[w.id].add(cid)
+        # 引脚落在导线中间（T 接 / 总线穿过引脚）同样算"自己的"器件，
+        # 否则会把正常引出线判成贴体。
+        segs = polyline_segments(w.points)
+        for c in man.components:
+            for p in c.pins:
+                if any(point_on_segment(p.at, seg, 0.6) for seg in segs):
+                    owner[w.id].add(c.id)
+                    break
+    return owner
+
+
+def check_wire_body(man: Manifest, cfg: RulesConfig, owners: dict[str, set[str]]) -> list[Finding]:
+    out: list[Finding] = []
+    bodies = [(c, c.body) for c in man.components if c.body and not _nonpart(c)]
+    for w in man.wires:
+        skip = owners.get(w.id, set())
+        for seg_i, seg in enumerate(polyline_segments(w.points)):
+            for c, r in bodies:
+                if c.id in skip:
+                    continue
+                pen = segment_rect_penetration(seg, r, tol=0.5)
+                if pen <= cfg.wire_body_tolerance:
+                    continue
+                out.append(Finding(
+                    rule="H-WIRE-BODY", severity=HARD,
+                    message=f"导线 {w.id} 穿过 {c.ref} 的符号主体 {pen:.1f} 单位",
+                    elements=[_el("wire", w.id, net=w.net), _comp_el(c)],
+                    geometry={"segment": _box(Rect.from_points(seg)),
+                              "body": _box(r), "penetration": round(pen, 2),
+                              "segment_index": seg_i},
+                    suggest=[f"把该段导线沿 {_escape_axis(seg)} 轴移出 {c.ref} 主体范围 "
+                             f"{_box(r)}，或改在主体外侧走线",
+                             "若两端引出方向相反，优先在器件上方/下方加一条绕行段"],
+                ))
+    return out
+
+
+def _escape_axis(seg) -> str:
+    (x1, y1), (x2, y2) = seg
+    return "Y" if abs(y1 - y2) <= 1e-3 else "X"
+
+
+def check_wire_corridor(man: Manifest, cfg: RulesConfig, owners: dict[str, set[str]]) -> list[Finding]:
+    out: list[Finding] = []
+    seen: set[tuple[str, str]] = set()
+    bodies = [(c, c.body) for c in man.components if c.body and not _nonpart(c)]
+    for w in man.wires:
+        skip = owners.get(w.id, set())
+        for seg in polyline_segments(w.points):
+            for c, r in bodies:
+                if c.id in skip or (w.id, c.id) in seen:
+                    continue
+                corridor = r.expanded(cfg.corridor)
+                pen = segment_rect_penetration(seg, corridor, tol=0.2)
+                inside_body = segment_rect_penetration(seg, r, tol=0.2) > 0.2
+                if pen > 0.2 and not inside_body:
+                    seen.add((w.id, c.id))
+                    out.append(Finding(
+                        rule="S-WIRE-CORRIDOR", severity=SOFT,
+                        message=f"导线 {w.id} 贴近 {c.ref} 主体（走廊 {cfg.corridor:.0f} 单位内）",
+                        elements=[_el("wire", w.id, net=w.net), _comp_el(c)],
+                        geometry={"body": _box(r), "corridor": _box(corridor)},
+                        suggest=[f"把该段导线外移至少 {cfg.corridor:.0f} 单位，避免与器件视觉粘连"],
+                        penalty=cfg.weight["S-WIRE-CORRIDOR"],
+                    ))
+    return out
+
+
+def check_label_overlap(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    out: list[Finding] = []
+    labels = [(l, l.rect) for l in man.labels if l.rect]
+    bodies = [(c, c.body) for c in man.components if c.body and not _nonpart(c)]
+    for l, rl in labels:
+        for c, rb in bodies:
+            area = rl.intersect_area(rb)
+            if area <= cfg.label_overlap_tolerance:
+                continue
+            ratio = area / max(rl.area, 1e-6)
+            # 用户口径：标签「全部或一大半」被主体包住才是硬错；轻微压边按估算误差处理
+            # 导线网名文本是 EDA 自动摆放的，只计软违规
+            severity = SOFT if l.kind == "wire_name" else (
+                HARD if ratio >= cfg.label_hard_ratio else SOFT)
+            axis, delta = _mtv_with_sign(rl, rb)
+            out.append(Finding(
+                rule="H-LABEL-COMP" if severity == HARD else "S-LABEL-COMP",
+                severity=severity,
+                message=f"网络标签 {l.text} 与 {c.ref} 的符号主体重叠 {area:.1f} 单位²"
+                        f"（占标签 {ratio:.0%}）",
+                elements=[_el("label", l.id, text=l.text, net=l.net), _comp_el(c)],
+                geometry={"label_rect": _box(rl), "body": _box(rb),
+                          "axis": axis, "min_translate": round(abs(delta), 2),
+                          "overlap_ratio": round(ratio, 3)},
+                suggest=[f"标签改朝 {_opposite_dir(l.rotation)} 方向，或沿 {axis} 轴平移 "
+                         f"{abs(delta):.1f} 单位",
+                         "若该引脚已接导线，可把标签挂到导线末端而不是引脚原点"],
+                penalty=cfg.weight["S-LABEL-WIRE"] if severity == SOFT else 0.0,
+            ))
+    for i in range(len(labels)):
+        for j in range(i + 1, len(labels)):
+            a, ra = labels[i]
+            b, rb = labels[j]
+            area = ra.intersect_area(rb)
+            if area <= cfg.label_overlap_tolerance:
+                continue
+            ratio = area / max(min(ra.area, rb.area), 1e-6)
+            severity = SOFT if "wire_name" in (a.kind, b.kind) else (
+                HARD if ratio >= cfg.label_hard_ratio else SOFT)
+            axis, delta = _mtv_with_sign(ra, rb)
+            out.append(Finding(
+                rule="H-LABEL-LABEL" if severity == HARD else "S-LABEL-LABEL",
+                severity=severity,
+                message=f"网络标签 {a.text} 与 {b.text} 的文本矩形重叠 {area:.1f} 单位²"
+                        f"（占较小者 {ratio:.0%}）",
+                elements=[_el("label", a.id, text=a.text), _el("label", b.id, text=b.text)],
+                geometry={"a": _box(ra), "b": _box(rb), "axis": axis,
+                          "min_translate": round(abs(delta), 2),
+                          "overlap_ratio": round(ratio, 3)},
+                suggest=[f"把 {a.text} 沿 {axis} 轴平移 {abs(delta):.1f} 单位，或改朝另一方向",
+                         "同名标签通常可合并到同一处标注，减少标签总数"],
+                penalty=cfg.weight["S-LABEL-WIRE"] if severity == SOFT else 0.0,
+            ))
+    return out
+
+
+def _opposite_dir(rotation: float) -> str:
+    deg = (rotation + 180) % 360
+    names = {0: "右", 90: "上", 180: "左", 270: "下"}
+    return names.get(int(round(deg / 90.0) * 90) % 360, "右")
+
+
+def check_label_wire(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    out: list[Finding] = []
+    seg_all = [(w.id, s) for w in man.wires for s in polyline_segments(w.points)]
+    for l in man.labels:
+        if not l.rect or l.kind == "wire_name":
+            continue
+        for wid, seg in seg_all:
+            pen = segment_rect_penetration(seg, l.rect, tol=0.5)
+            if pen <= 1.0:
+                continue
+            out.append(Finding(
+                rule="S-LABEL-WIRE", severity=SOFT,
+                message=f"网络标签 {l.text} 压在导线 {wid} 上 {pen:.1f} 单位",
+                elements=[_el("label", l.id, text=l.text), _el("wire", wid, net=l.net)],
+                geometry={"label_rect": _box(l.rect), "segment": _box(Rect.from_points(seg))},
+                suggest=["把标签沿其文本方向外移，避开导线本体"],
+                penalty=cfg.weight["S-LABEL-WIRE"],
+            ))
+    return out
+
+
+def check_bends(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    out: list[Finding] = []
+    for w in man.wires:
+        b = polyline_bends(w.points)
+        if b > cfg.max_bends_per_wire:
+            out.append(Finding(
+                rule="S-BENDS", severity=SOFT,
+                message=f"导线 {w.id} 有 {b} 个拐角，超过 {cfg.max_bends_per_wire}",
+                elements=[_el("wire", w.id, net=w.net)],
+                geometry={"bends": b, "length": round(w.length, 2),
+                          "points": len(w.points)},
+                suggest=[f"合并同向共线引脚：把该网络同一侧引脚对齐后用一条直线串联，"
+                         f"可把拐角从 {b} 降到 2 以内"],
+                penalty=cfg.weight["S-BENDS"],
+            ))
+    per_net: dict[str, int] = defaultdict(int)
+    for w in man.wires:
+        if w.net:
+            per_net[w.net] += polyline_bends(w.points)
+    for net, b in per_net.items():
+        if b > cfg.max_bends_per_net:
+            out.append(Finding(
+                rule="S-BENDS", severity=SOFT,
+                message=f"网络 {net} 共 {b} 个拐角，超过 {cfg.max_bends_per_net}",
+                elements=[_el("net", net)],
+                geometry={"bends": b},
+                suggest=["考虑改用网络标签代替长距离绕线，或调整引脚顺序使走线共线"],
+                penalty=cfg.weight["S-BENDS"] * 0.5,
+            ))
+    return out
+
+
+def _seg_box(seg) -> Rect:
+    return Rect.from_points(seg)
+
+
+def check_parallel(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    out: list[Finding] = []
+    segs = [(w, s, _seg_box(s)) for w in man.wires for s in polyline_segments(w.points)]
+    for i in range(len(segs)):
+        for j in range(i + 1, len(segs)):
+            wa, sa, ba = segs[i]
+            wb, sb, bb = segs[j]
+            if wa.id == wb.id or not ba.expanded(cfg.parallel_spacing).overlaps(bb):
+                continue
+            r = parallel_overlap(sa, sb)
+            if not r:
+                continue
+            length, dist = r
+            if dist >= cfg.parallel_spacing or length < 10:
+                continue
+            out.append(Finding(
+                rule="S-PARALLEL", severity=SOFT,
+                message=f"导线 {wa.id} 与 {wb.id} 平行且间距仅 {dist:.1f} 单位",
+                elements=[_el("wire", wa.id, net=wa.net), _el("wire", wb.id, net=wb.net)],
+                geometry={"overlap_length": round(length, 2), "spacing": round(dist, 2)},
+                suggest=[f"把两条导线间距拉开到 {cfg.parallel_spacing:.0f} 单位以上",
+                         "若两网络含义相近，可先合并成一条干线再分支"],
+                penalty=cfg.weight["S-PARALLEL"],
+            ))
+    return out
+
+
+def check_crossings(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    segs = [(w, s, _seg_box(s)) for w in man.wires for s in polyline_segments(w.points)]
+    out: list[Finding] = []
+    count = 0
+    for i in range(len(segs)):
+        for j in range(i + 1, len(segs)):
+            wa, sa, ba = segs[i]
+            wb, sb, bb = segs[j]
+            if wa.id == wb.id or not ba.overlaps(bb):
+                continue
+            p = segments_cross(sa, sb)
+            if p:
+                count += 1
+                if count <= 12:
+                    out.append(Finding(
+                        rule="S-CROSS", severity=SOFT,
+                        message=f"导线 {wa.id} 与 {wb.id} 在 ({p[0]:.0f},{p[1]:.0f}) 交叉",
+                        elements=[_el("wire", wa.id, net=wa.net), _el("wire", wb.id, net=wb.net)],
+                        geometry={"at": [round(p[0], 2), round(p[1], 2)]},
+                        suggest=["调整其中一条的走线通道，或改用网络标签避免交叉"],
+                        penalty=cfg.weight["S-CROSS"],
+                    ))
+    if count > cfg.max_crossings:
+        out.append(Finding(
+            rule="S-CROSS", severity=SOFT,
+            message=f"整页导线交叉共 {count} 处，超过 {cfg.max_crossings}",
+            geometry={"crossings": count},
+            suggest=["把跨网络的连接改为网络标签，或重新划分功能岛减少跨区走线"],
+            penalty=cfg.weight["S-CROSS"] * 3,
+        ))
+    return out
+
+
+def _pin_point_index(man: Manifest) -> dict[tuple[int, int], list[tuple[float, float]]]:
+    idx: dict[tuple[int, int], list[tuple[float, float]]] = defaultdict(list)
+    for c in man.components:
+        for p in c.pins:
+            idx[(int(p.at[0] // 2.0), int(p.at[1] // 2.0))].append(p.at)
+    return idx
+
+
+def _on_pin(idx: dict, pt: tuple[float, float], tol: float = 0.75) -> bool:
+    cx, cy = int(pt[0] // 2.0), int(pt[1] // 2.0)
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for at in idx.get((cx + dx, cy + dy), ()):
+                if abs(at[0] - pt[0]) <= tol and abs(at[1] - pt[1]) <= tol:
+                    return True
+    return False
+
+
+def check_grid(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    out: list[Finding] = []
+    if not man.grid:
+        return out
+    pin_idx = _pin_point_index(man)
+    off = 0
+    samples = []
+    for w in man.wires:
+        for p in w.points:
+            if _on_pin(pin_idx, p):
+                continue          # 引脚上的端点不能吸网格，不算违规
+            if abs(round(p[0] / man.grid) * man.grid - p[0]) > cfg.grid_tolerance \
+                    or abs(round(p[1] / man.grid) * man.grid - p[1]) > cfg.grid_tolerance:
+                off += 1
+                if len(samples) < 10:
+                    samples.append({"wire": w.id, "point": [round(p[0], 2), round(p[1], 2)]})
+    if off:
+        out.append(Finding(
+            rule="S-GRID", severity=SOFT,
+            message=f"{off} 个导线端点不在 {man.grid:g} 单位网格上",
+            elements=[_el("wire", s["wire"]) for s in samples],
+            geometry={"off_grid_points": off, "grid": man.grid, "samples": samples},
+            suggest=["把端点吸附到网格（对坐标取整到网格整数倍）后重画该段"],
+            penalty=cfg.weight["S-GRID"] * min(3.0, off / 10.0),
+        ))
+    return out
+
+
+def check_off_page(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    out: list[Finding] = []
+    if not cfg.check_off_page or man.meta.get("page_conflict"):
+        return out
+    page = man.page.expanded(-cfg.page_margin)
+    for c in man.components:
+        if not c.body or _nonpart(c):
+            continue
+        if not page.contains_rect(c.body):
+            out.append(Finding(
+                rule="H-OFF-PAGE", severity=HARD,
+                message=f"器件 {c.ref} 超出图页可用区域",
+                elements=[_comp_el(c)],
+                geometry={"body": _box(c.body), "page": _box(page)},
+                suggest=["把器件移回图框内，或换更大图幅"],
+            ))
+    for l in man.labels:
+        if l.rect and not page.contains_rect(l.rect):
+            out.append(Finding(
+                rule="H-OFF-PAGE", severity=HARD,
+                message=f"网络标签 {l.text} 超出图页可用区域",
+                elements=[_el("label", l.id, text=l.text)],
+                geometry={"rect": _box(l.rect), "page": _box(page)},
+                suggest=["把标签移回图框内"],
+            ))
+    return out
+
+
+def check_pin_float(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    out: list[Finding] = []
+    for c in man.components:
+        for p in c.pins:
+            if p.connected:
+                continue
+            out.append(Finding(
+                rule="S-PIN-FLOAT", severity=cfg.pin_float_severity,
+                message=f"{c.ref} 的 {p.number} 脚（{p.name or '未命名'}）未连接",
+                elements=[_c_el(c, p)],
+                geometry={"pin_at": [round(p.at[0], 2), round(p.at[1], 2)]},
+                suggest=["若为有意悬空，加 NO_CONNECT 标记；否则补导线或网络标签",
+                         "全局电气 DRC 由上游 AI 复核，此项仅提示未闭环"],
+                penalty=cfg.weight["S-PIN-FLOAT"],
+            ))
+    return out
+
+
+def _c_el(c: Component, p) -> dict[str, Any]:
+    return _el("pin", f"{c.id}:{p.number}", ref=c.ref, pin=p.number,
+               name=p.name, net=p.net, at=[round(p.at[0], 2), round(p.at[1], 2)])
+
+
+def _split_unit(part_id: str) -> tuple[str, str]:
+    base, _, suffix = part_id.rpartition(".")
+    if base and suffix.isdigit():
+        return base, suffix
+    return part_id, ""
+
+
+def check_duplicate_ref(man: Manifest, _cfg: RulesConfig) -> list[Finding]:
+    out: list[Finding] = []
+    groups: dict[str, list] = defaultdict(list)
+    for c in man.components:
+        if c.ref and not c.ref.startswith(("?", "G")):
+            groups[c.ref].append(c)
+    for ref, comps in groups.items():
+        n = len(comps)
+        if n > 1:
+            parts = [_split_unit(str(c.attrs.get("part_id") or "")) for c in comps]
+            bases = {b for b, _ in parts}
+            suffixes = [s for _, s in parts]
+            # 多单元器件：同一器件基名 + 单元后缀互不相同（U2.1/U2.2/U2.3/U2.4）
+            if len(bases) == 1 and all(suffixes) and len(set(suffixes)) == n:
+                continue
+            ids = [c.id for c in comps]
+            out.append(Finding(
+                rule="H-DUP-REF", severity=HARD,
+                message=f"位号 {ref} 重复 {n} 次",
+                elements=[_el("component", i, ref=ref) for i in ids],
+                suggest=["给重复位号重新编号（保持位号唯一）"],
+            ))
+    return out
+
+
+def check_alignment(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """同一功能岛内，器件中心既不与任何器件同列也不同排 → 视觉散乱（软）。"""
+    out: list[Finding] = []
+    by_mod: dict[str, list[Component]] = defaultdict(list)
+    for c in man.components:
+        if c.body and not _nonpart(c) and c.module:
+            by_mod[c.module].append(c)
+    for mod, comps in by_mod.items():
+        if len(comps) < 3:
+            continue
+        for c in comps:
+            if not c.body:
+                continue
+            cx, cy = c.body.cx, c.body.cy
+            others = [o for o in comps if o is not c and o.body]
+            t = cfg.align_tolerance
+            aligned_x = any(abs(cx - o.body.cx) <= t or abs(c.body.x1 - o.body.x1) <= t  # type: ignore[union-attr]
+                            or abs(c.body.x2 - o.body.x2) <= t for o in others)  # type: ignore[union-attr]
+            aligned_y = any(abs(cy - o.body.cy) <= t or abs(c.body.y1 - o.body.y1) <= t  # type: ignore[union-attr]
+                            or abs(c.body.y2 - o.body.y2) <= t for o in others)  # type: ignore[union-attr]
+            if not aligned_x and not aligned_y:
+                out.append(Finding(
+                    rule="S-MISALIGNED", severity=SOFT,
+                    message=f"{c.ref} 既不与同岛器件同列也不同排",
+                    elements=[_comp_el(c)],
+                    geometry={"center": [round(cx, 2), round(cy, 2)], "module": mod},
+                    suggest=["把该器件与其他器件按 X 或 Y 中心对齐，视觉上更整齐"],
+                    penalty=cfg.weight["S-MISALIGNED"],
+                ))
+    return out
+
+
+def check_label_heavy(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    out: list[Finding] = []
+    per_net: dict[str, int] = Counter(l.text for l in man.labels)
+    for net, n in per_net.items():
+        if n >= 4:
+            out.append(Finding(
+                rule="S-LABEL-HEAVY", severity=SOFT,
+                message=f"网络 {net} 有 {n} 个标签",
+                elements=[_el("net", net)],
+                geometry={"labels": n},
+                suggest=["同一网络多处标注通常可用一条干线或一个标签替代，减少标签密度"],
+                penalty=cfg.weight["S-LABEL-HEAVY"],
+            ))
+    return out
+
+
+def check_label_redundant(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """同一网络近距离内出现多个显式标签 —— 用户反馈的「标签过多、多余」。"""
+    out: list[Finding] = []
+    explicit = [l for l in man.labels if l.kind != "wire_name"]
+    for i in range(len(explicit)):
+        for j in range(i + 1, len(explicit)):
+            a, b = explicit[i], explicit[j]
+            if a.net != b.net:
+                continue
+            if math.hypot(a.x - b.x, a.y - b.y) > 60:
+                continue
+            out.append(Finding(
+                rule="S-LABEL-REDUNDANT", severity=SOFT,
+                message=f"网络 {a.net} 在 {math.hypot(a.x - b.x, a.y - b.y):.0f} 单位内有两个标签",
+                elements=[_el("label", a.id, text=a.text), _el("label", b.id, text=b.text)],
+                geometry={"a": [round(a.x, 2), round(a.y, 2)],
+                          "b": [round(b.x, 2), round(b.y, 2)]},
+                suggest=["同一网络的相邻标签可删掉一个，靠导线连通即可"],
+                penalty=cfg.weight.get("S-LABEL-REDUNDANT", 1.0),
+            ))
+    return out
+
+
+def _rot_about(p: tuple[float, float], o: tuple[float, float], deg: int) -> tuple[float, float]:
+    dx, dy = p[0] - o[0], p[1] - o[1]
+    if deg == 90:
+        return (o[0] - dy, o[1] + dx)
+    if deg == 180:
+        return (o[0] - dx, o[1] - dy)
+    if deg == 270:
+        return (o[0] + dy, o[1] - dx)
+    return (p[0], p[1])
+
+
+def _ideal_bends(a: tuple[float, float], b: tuple[float, float]) -> int:
+    """两点之间理想正交布线的最少拐角：共线 0，否则 1（不考虑避障）。"""
+    if abs(a[0] - b[0]) < 1e-6 or abs(a[1] - b[1]) < 1e-6:
+        return 0
+    return 1
+
+
+def check_placement_gain(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """可优化的摆放：旋转或平移某个两脚器件，能直接减少相邻走线的拐角。
+
+    这不是违规，而是"本可以少绕几个弯"的可优化项：
+    对每个两脚器件，把它两个引脚各自所连导线的远端当作目标点，
+    试 90/180/270 旋转与 ±10..±60 平移，取理想拐角最少的方案，
+    只有比现状更少、且新位置不与其它器件本体相撞时才报告。
+    """
+    out: list[Finding] = []
+    def _is_part(x) -> bool:
+        return x.attrs.get("role", "part") == "part"
+
+    others = [c for c in man.components if _is_part(c) and c.body]
+    for c in man.components:
+        if not _is_part(c) or c.body is None:
+            continue
+        if len(c.pins) != 2:
+            continue
+        anchor = (c.body.cx, c.body.cy)
+        attached: list[tuple[Wire, tuple[float, float], int, int]] = []  # wire, far, pin_index, bends
+        for idx, pin in enumerate(c.pins):
+            for w in man.wires:
+                if len(w.points) < 2:
+                    continue
+                ends = (w.points[0], w.points[-1])
+                for k, e in enumerate(ends):
+                    if abs(e[0] - pin.at[0]) > 0.6 or abs(e[1] - pin.at[1]) > 0.6:
+                        continue
+                    far = ends[1 - k]
+                    attached.append((w, far, idx, polyline_bends(w.points)))
+                    break
+        if len(attached) < 2:
+            continue
+        before = sum(a[3] for a in attached)
+        def _hits(p1, p2, boxes_) -> bool:  # noqa: D401 - 局部辅助
+            return any(segment_rect_penetration((p1, p2), b, 2.0) > 0 for b in boxes_)
+
+        after_now = sum(_ideal_bends(c.pins[a[2]].at, a[1]) for a in attached)
+        if before <= after_now:
+            continue  # 现状已经是最省拐的形态，没有可优化空间
+
+        boxes = [o.body for o in others if o.id != c.id]
+
+        def _path_bends(a, b) -> int:
+            """移动后这条线最少要几个拐角：直线 0；单拐（两种 L）1；绕障两拐 2；都过不去返回 99。"""
+            if abs(a[0] - b[0]) < 1e-6 or abs(a[1] - b[1]) < 1e-6:
+                return 0 if not _hits(a, b, boxes) else 99
+            for corner in ((b[0], a[1]), (a[0], b[1])):
+                if not _hits(a, corner, boxes) and not _hits(corner, b, boxes):
+                    return 1
+            for off in (20, -20, 40, -40):
+                mid1 = (a[0], a[1] + off)
+                mid2 = (b[0], a[1] + off)
+                if (not _hits(a, mid1, boxes) and not _hits(mid1, mid2, boxes)
+                        and not _hits(mid2, b, boxes)):
+                    return 2
+            return 99
+
+        best = None  # (ideal, desc, geometry, news)
+        candidates: list[tuple[int, float, float]] = []
+        for deg in (0, 90, 180, 270):
+            candidates.append((deg, 0, 0))
+        for d in (10, -10, 20, -20, 30, -30, 40, -40, 50, -50, 60, -60):
+            candidates.append((0, d, 0))
+            candidates.append((0, 0, d))
+        for deg, dx, dy in candidates:
+            if deg == 0 and dx == 0 and dy == 0:
+                continue
+            newp = [_rot_about(p.at, anchor, deg) for p in c.pins]
+            newp = [(x + dx, y + dy) for x, y in newp]
+            ideal = sum(_path_bends(newp[a[2]], a[1]) for a in attached)
+            if ideal >= before or (best is not None and ideal >= best[0]):
+                continue
+            # 旋转 90/270 时本体长宽互换，用中心点做粗筛，避免推到别的器件身上
+            w0 = c.body.w if deg in (0, 180) else c.body.h
+            h0 = c.body.h if deg in (0, 180) else c.body.w
+            new_body = Rect(anchor[0] - w0 / 2 + dx, anchor[1] - h0 / 2 + dy,
+                            anchor[0] + w0 / 2 + dx, anchor[1] + h0 / 2 + dy)
+            if any(new_body.expanded(2).intersects(o.body) for o in others if o.id != c.id):
+                continue
+            best = (ideal, deg, dx, dy, newp)
+        if best is None:
+            continue
+        ideal, deg, dx, dy, newp = best
+        parts = []
+        if deg:
+            parts.append(f"旋转 {deg}°")
+        if dx:
+            parts.append(f"沿 X 轴{'右' if dx > 0 else '左'}移 {abs(dx):.0f}")
+        if dy:
+            parts.append(f"沿 Y 轴{'上' if dy > 0 else '下'}移 {abs(dy):.0f}")
+        what = "并".join(parts) or "微调位置"
+        gain = before - ideal
+        out.append(Finding(
+            rule="S-PLACEMENT-GAIN", severity=SOFT,
+            message=(f"{c.ref} 换一种摆法可少 {gain} 个拐角：{what}"
+                     f"（相关走线拐角 {before} → 约 {ideal}）"),
+            elements=[_el("component", c.id, ref=c.ref)] +
+                     [_el("wire", a[0].id, net=a[0].net) for a in attached],
+            geometry={"move": {"rotate": deg, "dx": dx, "dy": dy},
+                      "bends_before": before, "bends_ideal": ideal,
+                      "anchor": [round(anchor[0], 2), round(anchor[1], 2)]},
+            suggest=[f"{what}，让 {c.ref} 的两个引脚与所连走线共线，理论可省 {gain} 个拐角（未计避障）"],
+            penalty=cfg.weight["S-PLACEMENT-GAIN"],
+        ))
+    return out
+
+
+def check_module_sparse(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    out: list[Finding] = []
+    for m in man.modules:
+        if not m.rect or m.rect.area <= 0 or len(m.component_ids) < 4:
+            continue
+        area = 0.0
+        for cid in m.component_ids:
+            c = man.comp(cid)
+            if c and c.body:
+                area += c.body.area
+        ratio = area / m.rect.area
+        if ratio < 0.03:
+            out.append(Finding(
+                rule="S-MODULE-SPARSE", severity=SOFT,
+                message=f"功能岛 {m.name} 主体填充率 {ratio:.1%}，器件过于分散",
+                elements=[_el("module", m.name)],
+                geometry={"fill": round(ratio, 4), "rect": _box(m.rect)},
+                suggest=["收紧该功能岛列间距，把相关无源器件靠近主 IC 放置"],
+                penalty=cfg.weight["S-MODULE-SPARSE"],
+            ))
+    return out
+
+
+ALL_CHECKS = (
+    check_duplicate_ref,
+    check_component_overlap,
+    check_off_page,
+    check_label_overlap,
+    check_wire_body,
+    check_component_tight,
+    check_wire_corridor,
+    check_label_wire,
+    check_bends,
+    check_parallel,
+    check_crossings,
+    check_grid,
+    check_pin_float,
+    check_alignment,
+    check_label_heavy,
+    check_label_redundant,
+    check_placement_gain,
+    check_module_sparse,
+)
+
+
+def run_rules(man: Manifest, cfg: RulesConfig | None = None) -> list[Finding]:
+    cfg = cfg or RulesConfig()
+    owners = _wire_owner_ids(man)
+    findings: list[Finding] = []
+    for check in ALL_CHECKS:
+        if check.__name__ in ("check_wire_body", "check_wire_corridor"):
+            findings.extend(check(man, cfg, owners))  # type: ignore[call-arg]
+        else:
+            findings.extend(check(man, cfg))  # type: ignore[call-arg]
+    # 去重 + 排序：硬违规在前，其次按规则名
+    seen: set[tuple] = set()
+    uniq: list[Finding] = []
+    for f in findings:
+        k = f.key()
+        if k in seen:
+            continue
+        seen.add(k)
+        uniq.append(f)
+    uniq.sort(key=lambda f: (f.severity != HARD, f.rule, f.message))
+    return uniq

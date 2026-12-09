@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "schopt"
+version = "0.1.0"
+description = "原理图绘制反复核查器：嘉立创EDA专业版原理图的几何/可读性审核与布局布线规划"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "fang_cong_zhi" }]
+keywords = ["eda", "schematic", "easyeda", "lceda", "lint"]
+
+[project.scripts]
+schopt = "schopt.cli:main"
+
+[tool.setuptools]
+packages = ["schopt"]

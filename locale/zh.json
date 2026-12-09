@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "嘉立创原理图核查",
+    "description": "审核 AI 绘制的嘉立创EDA专业版原理图，在面板里显示判定与分数，达到设定分数就自动继续画图。",
+    "detail": "docs/DETAIL.md"
+  }
+}
