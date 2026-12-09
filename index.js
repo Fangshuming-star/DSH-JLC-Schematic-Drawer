@@ -397,6 +397,45 @@ export function apply(ctx) {
         },
       });
       ctx.effect(() => ctx.tools.register(tool), 'jlc-sch: verify tool');
+
+      // 待办工具：让 AI 在同一个 turn 里自己取待办、改完后勾销，不必等人转述
+      const todoTool = defineTool({
+        name: 'jlc_schematic_todos',
+        description:
+          'Read or close the schematic review todos the plugin keeps. jlc_schematic_verify adds a todo for every hard violation automatically. ' +
+          'After fixing an item, call this with action=done and its id, then re-run jlc_schematic_verify until hard = 0 and score >= threshold.',
+        parameters: {
+          action: { type: 'string', enum: ['list', 'done', 'clear_done'], required: true, description: 'list = pending items; done = mark one finished; clear_done = drop finished ones.' },
+          id: { type: 'string', description: 'Todo id, required for action=done.' },
+        },
+        output: {
+          schema: { type: 'json' },
+          render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+        },
+        async execute(args) {
+          const current = loadState();
+          if (args.action === 'done') {
+            const item = current.todos.find((t) => t.id === args.id);
+            if (!item) return { ok: false, error: `找不到待办 ${args.id}` };
+            item.done = true;
+            saveState(current);
+            return { ok: true, closed: item.id, pending: current.todos.filter((t) => !t.done).length };
+          }
+          if (args.action === 'clear_done') {
+            current.todos = current.todos.filter((t) => !t.done);
+            saveState(current);
+            return { ok: true, pending: current.todos.length };
+          }
+          return {
+            ok: true,
+            pending: current.todos.filter((t) => !t.done).length,
+            items: current.todos.filter((t) => !t.done).map((t) => ({
+              id: t.id, rule: t.rule, severity: t.severity, file: t.file, message: t.message, createdAt: t.createdAt,
+            })),
+          };
+        },
+      });
+      ctx.effect(() => ctx.tools.register(todoTool), 'jlc-sch: todos tool');
     } catch (error) {
       ctx.logger?.warn?.(`jlc-sch: tool registration skipped: ${String(error?.message ?? error)}`);
     }

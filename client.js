@@ -433,7 +433,68 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /** 侧栏图标：有未修硬违规时带红点 */
+    /** 输入框下方的待办开关：点一下展开逐条待办，再点一下收起 */
+    function TodoDock() {
+      const [state, setState] = React.useState(null);
+      const [open, setOpen] = React.useState(false);
+      const [busy, setBusy] = React.useState(false);
+
+      const refresh = React.useCallback(async () => {
+        try { setState(await getState()); } catch { /* 面板不可用时静默 */ }
+      }, []);
+      React.useEffect(() => {
+        void refresh();
+        const id = setInterval(() => void refresh(), 12000);
+        return () => clearInterval(id);
+      }, [refresh]);
+
+      const todos = state?.todos || [];
+      const pending = todos.filter((t) => !t.done);
+      const act = async (path, body) => {
+        setBusy(true);
+        try {
+          const next = await post(path, body);
+          if (next?.ok) setState((prev) => (prev ? { ...prev, todos: next.todos } : prev));
+        } finally { setBusy(false); }
+      };
+
+      return h('div', { style: { margin: '6px 0 0', font: '12px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif', color: 'inherit' } },
+        h('button', {
+          onClick: () => setOpen((v) => !v),
+          style: {
+            display: 'inline-flex', alignItems: 'center', gap: 6, padding: '3px 10px', borderRadius: 999,
+            cursor: 'pointer', font: 'inherit', color: 'inherit',
+            border: '1px solid var(--dsh-border-color, rgba(127,127,127,.4))', background: 'transparent',
+          },
+        },
+          h('span', { style: { width: 7, height: 7, borderRadius: 999, background: pending.length ? '#b3261e' : '#2e7d32' } }),
+          `待办 ${pending.length}`,
+          h('span', { style: { opacity: 0.6 } }, open ? '收起' : '展开'),
+        ),
+        open ? h('div', {
+          style: {
+            marginTop: 6, border: '1px solid var(--dsh-border-color, rgba(127,127,127,.3))', borderRadius: 10,
+            padding: '8px 10px', background: 'var(--dsh-panel-bg, rgba(127,127,127,.05))', maxHeight: 260, overflow: 'auto',
+          },
+        },
+          pending.length === 0 ? h('div', { style: { opacity: 0.65 } }, '没有未完成待办。审核出的硬违规会自动出现在这里。') : null,
+          pending.map((t) => h('div', { key: t.id, style: { display: 'flex', alignItems: 'flex-start', gap: 8, padding: '5px 0', borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.16))' } },
+            h('input', { type: 'checkbox', checked: false, disabled: busy, onChange: () => void act('/todo/toggle', { id: t.id, done: true }) }),
+            h('div', { style: { flex: 1, minWidth: 0 } },
+              h('div', { style: { opacity: 0.75 } }, `${t.severity === 'hard' ? '硬' : '软'} · ${t.rule} · ${t.file || ''}`),
+              h('div', null, t.message),
+            ),
+            h('button', { style: { cursor: 'pointer', border: 'none', background: 'transparent', color: 'inherit', opacity: 0.6 }, disabled: busy, onClick: () => void act('/todo/remove', { id: t.id }) }, '×'),
+          )),
+          h('div', { style: { display: 'flex', gap: 8, marginTop: 8 } },
+            h('button', { style: { cursor: 'pointer', padding: '2px 10px', borderRadius: 6, border: '1px solid var(--dsh-border-color, rgba(127,127,127,.4))', background: 'transparent', color: 'inherit', font: 'inherit' }, disabled: busy, onClick: () => void act('/todo/clear', { doneOnly: true }) }, '清除已完成'),
+            h('a', { href: '/api/jlc-sch/state', target: '_blank', rel: 'noreferrer', style: { opacity: 0.6, alignSelf: 'center' } }, '状态 JSON'),
+          ),
+        ) : null,
+      );
+    }
+
+    /** 侧栏图标：有未完成待办时带红点 */
     function DrawerIcon() {
       const [alert, setAlert] = React.useState(false);
       React.useEffect(() => {
@@ -467,6 +528,11 @@ window.__ModuleLoader__.load({
             name: 'sidebar.panellist', id: 'jlc-schematic-drawer', order: 57,
             label: () => '嘉立创原理图',
           }, DrawerIcon));
+        } catch { /* ignore */ }
+        try {
+          ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+            name: 'conversation.composer.dock', id: 'jlc-todos', order: 21,
+          }, TodoDock));
         } catch { /* ignore */ }
         try {
           ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'jlc-schematic-drawer' }, Panel));

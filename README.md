@@ -6,6 +6,10 @@ DeepSeek Harness 插件：给 AI 绘制嘉立创EDA专业版原理图的**验收
 - Agent 工具 `jlc_schematic_verify`：返回 verdict / score / 硬软违规 / 逐条建议
 - 界面面板：左侧栏入口，图形化分区显示分数/通过分/设置/问题/预览/项目记录
 
+## 给 AI 的闭环约定
+
+`AGENTS.md` 写了强制流程：画完→`jlc_schematic_verify`→有硬违规就取 `jlc_schematic_todos` 逐条修→勾销→再核查，达标才继续。
+
 ## 安装
 
 ```bash
