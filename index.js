@@ -26,6 +26,7 @@ const DEFAULTS = {
   // 默认：不打断会话；打开后先展示预览等用户点“通过”
   allowReview: false,
   history: [],
+  todos: [],
 };
 
 function workDir() {
@@ -39,9 +40,9 @@ function stateFile() {
 function loadState() {
   try {
     const raw = JSON.parse(readFileSync(stateFile(), 'utf8'));
-    return { ...DEFAULTS, ...raw, history: Array.isArray(raw.history) ? raw.history : [] };
+    return { ...DEFAULTS, ...raw, history: Array.isArray(raw.history) ? raw.history : [], todos: Array.isArray(raw.todos) ? raw.todos : [] };
   } catch {
-    return { ...DEFAULTS, last: null, history: [] };
+    return { ...DEFAULTS, last: null, history: [], todos: [] };
   }
 }
 
@@ -116,6 +117,33 @@ function runVerify(inputPath, state) {
   return { ok: true, last };
 }
 
+
+/** 把一次审核里“必须修”的问题沉淀成待办；返回新增条数。 */
+function absorbTodos(state, last) {
+  const existing = new Set(state.todos.filter((t) => !t.done).map((t) => `${t.path}|${t.rule}|${t.message}`));
+  let added = 0;
+  for (const f of last.findings || []) {
+    if (f.severity !== 'hard') continue;
+    const key = `${last.path}|${f.rule}|${f.message}`;
+    if (existing.has(key)) continue;
+    existing.add(key);
+    state.todos.unshift({
+      id: `t${Date.now().toString(36)}${(added + 1).toString(36)}`,
+      path: last.path,
+      file: last.file,
+      rule: f.rule,
+      severity: f.severity,
+      message: f.message,
+      runId: last.id,
+      createdAt: new Date().toISOString(),
+      done: false,
+    });
+    added += 1;
+  }
+  state.todos = state.todos.slice(0, 200);
+  return added;
+}
+
 function pruneHistory(state) {
   const runs = join(workDir(), 'runs');
   const keep = new Set(state.history.map((h) => h.id));
@@ -153,6 +181,7 @@ export function apply(ctx) {
         allowReview: current.allowReview,
         last: current.last,
         history: current.history,
+        todos: current.todos,
         previewUrl: current.last ? `${ROUTE}/preview.svg?id=${current.last.id}` : null,
       });
     }, 'jlc-sch: state route');
@@ -187,9 +216,10 @@ export function apply(ctx) {
       current.last = result.last;
       current.history = [historyEntry(result.last), ...current.history.filter((h) => h.id !== result.last.id)]
         .slice(0, MAX_HISTORY);
+      const addedTodos = absorbTodos(current, result.last);
       saveState(current);
       pruneHistory(current);
-      return json(200, { ok: true, ...current, previewUrl: `${ROUTE}/preview.svg?id=${result.last.id}` });
+      return json(200, { ok: true, todosAdded: addedTodos, ...current, previewUrl: `${ROUTE}/preview.svg?id=${result.last.id}` });
     }, 'jlc-sch: verify route');
 
     add(`${ROUTE}/preview.svg`, ['GET'], async (request) => {
@@ -206,6 +236,58 @@ export function apply(ctx) {
         headers: { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'no-store' },
       });
     }, 'jlc-sch: preview route');
+
+
+    add(`${ROUTE}/todo/add`, ['POST'], async (request) => {
+      let body = {};
+      try { body = JSON.parse(await request.text()); } catch { return json(400, { ok: false, error: 'body 必须是 JSON' }); }
+      const current = loadState();
+      const path = String(body.path || '');
+      const rule = String(body.rule || '');
+      const message = String(body.message || '');
+      if (!path || !rule || !message) return json(400, { ok: false, error: 'path / rule / message 必填' });
+      const dup = current.todos.some((t) => !t.done && t.path === path && t.rule === rule && t.message === message);
+      if (!dup) {
+        current.todos.unshift({
+          id: `t${Date.now().toString(36)}`,
+          path, file: path.split(/[\\/]/).slice(-2).join('/'),
+          rule, severity: String(body.severity || 'soft'), message,
+          runId: body.runId || null, createdAt: new Date().toISOString(), done: false,
+        });
+        current.todos = current.todos.slice(0, 200);
+        saveState(current);
+      }
+      return json(200, { ok: true, duplicate: dup, todos: current.todos });
+    }, 'jlc-sch: todo add route');
+
+    add(`${ROUTE}/todo/toggle`, ['POST'], async (request) => {
+      let body = {};
+      try { body = JSON.parse(await request.text()); } catch { return json(400, { ok: false, error: 'body 必须是 JSON' }); }
+      const current = loadState();
+      const item = current.todos.find((t) => t.id === body.id);
+      if (!item) return json(404, { ok: false, error: '找不到该待办' });
+      item.done = !!body.done;
+      saveState(current);
+      return json(200, { ok: true, todos: current.todos });
+    }, 'jlc-sch: todo toggle route');
+
+    add(`${ROUTE}/todo/remove`, ['POST'], async (request) => {
+      let body = {};
+      try { body = JSON.parse(await request.text()); } catch { return json(400, { ok: false, error: 'body 必须是 JSON' }); }
+      const current = loadState();
+      current.todos = current.todos.filter((t) => t.id !== body.id);
+      saveState(current);
+      return json(200, { ok: true, todos: current.todos });
+    }, 'jlc-sch: todo remove route');
+
+    add(`${ROUTE}/todo/clear`, ['POST'], async (request) => {
+      let body = {};
+      try { body = JSON.parse(await request.text()); } catch { body = {}; }
+      const current = loadState();
+      current.todos = body.doneOnly ? current.todos.filter((t) => !t.done) : [];
+      saveState(current);
+      return json(200, { ok: true, todos: current.todos });
+    }, 'jlc-sch: todo clear route');
 
     add(`${ROUTE}/export.csv`, ['GET'], async () => {
       const current = loadState();
@@ -295,10 +377,12 @@ export function apply(ctx) {
           current.last = result.last;
           current.history = [historyEntry(result.last), ...current.history.filter((h) => h.id !== result.last.id)]
             .slice(0, MAX_HISTORY);
+          const addedTodos = absorbTodos(current, result.last);
           saveState(current);
           pruneHistory(current);
           return {
             ok: true,
+            todosAdded: addedTodos,
             verdict: result.last.verdict,
             score: result.last.score,
             threshold: result.last.threshold,

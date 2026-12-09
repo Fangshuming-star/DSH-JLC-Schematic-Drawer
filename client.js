@@ -69,6 +69,23 @@ window.__ModuleLoader__.load({
       );
     }
 
+
+    /** 横向条形：按页最佳分，最多 8 页；宽度按分数比例 */
+    function Bars({ items, threshold }) {
+      if (!items.length) return h('div', { style: cardHint }, '还没有可统计的页面。');
+      const top = items.slice(0, 8);
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 } },
+        top.map((it) => {
+          const v = pct(it.value);
+          return h('div', { key: it.label, style: { display: 'flex', alignItems: 'center', gap: 8 } },
+            h('span', { style: { width: 120, flex: '0 0 120px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12, opacity: 0.8 }, title: it.label }, it.label),
+            h('div', { style: { flex: 1, height: 12, borderRadius: 999, background: 'var(--dsh-border-color, rgba(127,127,127,.25))', overflow: 'hidden' } },
+              h('div', { style: { width: `${v}%`, height: '100%', background: it.value >= threshold ? '#2e7d32' : '#e08a00' } })),
+            h('span', { style: { width: 42, textAlign: 'right', fontSize: 12, fontWeight: 600 } }, it.value.toFixed(1)),
+          );
+        }));
+    }
+
     async function getState() {
       const res = await fetch(`${ROUTE}/state`, { headers: { accept: 'application/json' } });
       if (!res.ok) throw new Error(`state ${res.status}`);
@@ -149,6 +166,8 @@ window.__ModuleLoader__.load({
 
       const threshold = state?.threshold ?? 95;
       const history = state?.history || [];
+      const todos = state?.todos || [];
+      const pendingTodos = todos.filter((t) => !t.done);
       const selected = selectedId ? history.find((x) => x.id === selectedId) : state?.last;
 
       const groups = React.useMemo(() => {
@@ -179,14 +198,31 @@ window.__ModuleLoader__.load({
       }, [history]);
 
       const todoFor = async (g) => {
-        const lines = [
-          `请按核查建议修改这页原理图：${selected?.path || ''}`,
-          `目标：硬违规 0，分数 ≥ ${threshold}。改完再跑一次 jlc_schematic_verify。`,
-          '',
-          `- [${g.rule}] ${g.sample}${g.count > 1 ? `（同类共 ${g.count} 处）` : ''}`,
-        ];
-        const ok = await copyText(lines.join('\n'));
-        setToast(ok ? '已复制待办文本，直接粘给 AI 即可' : '复制失败，请手动选中文本');
+        try {
+          const next = await post('/todo/add', {
+            path: selected?.path || path,
+            rule: g.rule, severity: g.severity, message: g.sample, runId: selected?.id,
+          });
+          if (next?.ok) {
+            setState((prev) => (prev ? { ...prev, todos: next.todos } : prev));
+            setToast(next.duplicate ? '这条已在待办里了' : '已加入待办');
+          }
+        } catch (e) {
+          setError(String(e.message || e));
+        }
+      };
+
+      const toggleTodo = async (item) => {
+        const next = await post('/todo/toggle', { id: item.id, done: !item.done });
+        if (next?.ok) setState((prev) => (prev ? { ...prev, todos: next.todos } : prev));
+      };
+      const removeTodo = async (item) => {
+        const next = await post('/todo/remove', { id: item.id });
+        if (next?.ok) setState((prev) => (prev ? { ...prev, todos: next.todos } : prev));
+      };
+      const clearDone = async () => {
+        const next = await post('/todo/clear', { doneOnly: true });
+        if (next?.ok) setState((prev) => (prev ? { ...prev, todos: next.todos } : prev));
       };
 
       return h('div', { style: page },
@@ -235,6 +271,12 @@ window.__ModuleLoader__.load({
           h(Sparkline, { entries: history.slice(0, 12).reverse(), threshold }),
           history.length ? h('div', { style: { ...cardHint, marginTop: 4 } },
             `最低 ${Math.min(...history.slice(0, 12).map((x) => x.score)).toFixed(1)} · 最高 ${Math.max(...history.slice(0, 12).map((x) => x.score)).toFixed(1)}`) : null,
+          h('div', { style: { marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.18))' } },
+            h('div', { style: { ...row, marginBottom: 2 } },
+              h('span', { style: { fontWeight: 600 } }, '按页最佳分'),
+              h('span', { style: cardHint }, '条形越长越好；绿=达标')),
+            h(Bars, { items: perPage.map((p) => ({ label: p.file, value: p.best })), threshold }),
+          ),
         ),
 
         /* ── 本轮结果 ── */
@@ -251,6 +293,31 @@ window.__ModuleLoader__.load({
               h('div', { style: { ...cardHint, marginTop: 4 } }, `${selected.file} · ${new Date(selected.at).toLocaleString()}`),
             )
             : h('div', { style: cardHint }, '还没有跑过审核。填一页原理图路径，点“重新审核”。'),
+        ),
+
+        /* ── 待办 ── */
+        h('div', { style: card },
+          h('div', { style: cardHead },
+            h('span', { style: cardTitle }, '待办'),
+            pendingTodos.length ? chip(`${pendingTodos.length} 条待修`, '#b3261e') : chip('无待办', '#2e7d32'),
+            h('span', { style: cardHint }, '硬违规会自动入列；软建议可点“转待办”加入'),
+            h('span', { style: { flex: 1 } }),
+            h('button', { style: btn, onClick: () => void clearDone() }, '清除已完成'),
+          ),
+          todos.length === 0 ? h('div', { style: cardHint }, '还没有待办。跑一次审核，硬违规会自动变成待办。') : null,
+          todos.slice(0, 20).map((t) => h('div', { key: t.id, style: { display: 'flex', alignItems: 'flex-start', gap: 8, padding: '6px 0', borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.18))', opacity: t.done ? 0.5 : 1 } },
+            h('input', { type: 'checkbox', checked: !!t.done, onChange: () => void toggleTodo(t) }),
+            h('div', { style: { flex: 1, minWidth: 0 } },
+              h('div', { style: row },
+                chip(t.severity === 'hard' ? '硬' : '软', t.severity === 'hard' ? '#b3261e' : '#8a6d00'),
+                h('code', { style: { fontSize: 12 } }, t.rule),
+                h('span', { style: { ...cardHint, marginLeft: 4 } }, t.file || ''),
+              ),
+              h('div', { style: { fontSize: 12, opacity: 0.85, textDecoration: t.done ? 'line-through' : 'none' } }, t.message),
+            ),
+            h('button', { style: { ...btn, padding: '1px 8px', fontSize: 12 }, onClick: () => void removeTodo(t) }, '删除'),
+          )),
+          toast ? h('div', { style: { ...cardHint, color: '#2e7d32', marginTop: 4 } }, toast) : null,
         ),
 
         /* ── 审核设置 ── */
@@ -302,7 +369,6 @@ window.__ModuleLoader__.load({
             ),
             h('button', { style: { ...btn, padding: '2px 8px', fontSize: 12 }, onClick: () => void todoFor(g) }, '转待办'),
           )),
-          toast ? h('div', { style: { ...cardHint, color: '#2e7d32', marginTop: 4 } }, toast) : null,
         ),
 
         /* ── 预览 ── */
