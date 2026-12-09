@@ -420,7 +420,7 @@ export function apply(ctx) {
       const todoTool = defineTool({
         name: 'jlc_schematic_todos',
         description:
-          'Read or close the schematic review todos the plugin keeps. jlc_schematic_verify adds a todo for every hard violation automatically. ' +
+          'Read or close the schematic review todos the plugin keeps. When the panel switch is on, jlc_schematic_verify adds a todo for every hard violation. ' +
           'After fixing an item, call this with action=done and its id, then re-run jlc_schematic_verify until hard = 0 and score >= threshold.',
         parameters: {
           action: { type: 'string', enum: ['list', 'done', 'clear_done'], required: true, description: 'list = pending items; done = mark one finished; clear_done = drop finished ones.' },

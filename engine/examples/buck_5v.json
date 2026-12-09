@@ -1,0 +1,71 @@
+{
+  "schema": "schopt/spec/1",
+  "name": "buck-5v + ldo-3v3",
+  "page": {"size": "A3", "margin": 40},
+  "config": {"grid": 5, "col_gap": 45, "row_gap": 30, "module_gap": 70},
+  "modules": [
+    {
+      "name": "buck5v",
+      "components": [
+        {
+          "ref": "U1", "part": "TPS5430DDA",
+          "body": [-60, -50, 60, 50],
+          "pins": [
+            {"number": "1", "name": "BOOT", "at": [-80, 40], "dir": 180, "net": "BOOT"},
+            {"number": "2", "name": "VIN", "at": [-80, 25], "dir": 180, "net": "VIN"},
+            {"number": "3", "name": "EN", "at": [-80, 10], "dir": 180, "net": "EN"},
+            {"number": "4", "name": "GND", "at": [-80, -25], "dir": 180, "net": "GND"},
+            {"number": "5", "name": "SW", "at": [80, 30], "dir": 0, "net": "SW"},
+            {"number": "6", "name": "FB", "at": [80, 5], "dir": 0, "net": "FB"},
+            {"number": "7", "name": "GND2", "at": [80, -20], "dir": 0, "net": "GND"},
+            {"number": "8", "name": "VOUT", "at": [80, -40], "dir": 0, "net": "5V"}
+          ]
+        },
+        {"ref": "C1", "part": "10uF", "body": [-10, -5, 10, 5],
+         "pins": [{"number": "1", "at": [0, 15], "dir": 90, "net": "VIN"},
+                  {"number": "2", "at": [0, -15], "dir": 270, "net": "GND"}]},
+        {"ref": "C2", "part": "100nF", "body": [-10, -5, 10, 5],
+         "pins": [{"number": "1", "at": [0, 15], "dir": 90, "net": "VIN"},
+                  {"number": "2", "at": [0, -15], "dir": 270, "net": "GND"}]},
+        {"ref": "L1", "part": "10uH", "body": [-30, -8, 30, 8],
+         "pins": [{"number": "1", "at": [-45, 0], "dir": 180, "net": "SW"},
+                  {"number": "2", "at": [45, 0], "dir": 0, "net": "5V"}]},
+        {"ref": "D1", "part": "SS34", "body": [-10, -8, 10, 8],
+         "pins": [{"number": "1", "at": [-20, 0], "dir": 180, "net": "GND"},
+                  {"number": "2", "at": [20, 0], "dir": 0, "net": "SW"}]},
+        {"ref": "C3", "part": "22uF", "body": [-10, -5, 10, 5],
+         "pins": [{"number": "1", "at": [0, 15], "dir": 90, "net": "5V"},
+                  {"number": "2", "at": [0, -15], "dir": 270, "net": "GND"}]},
+        {"ref": "R1", "part": "10k", "body": [-5, -15, 5, 15],
+         "pins": [{"number": "1", "at": [0, 30], "dir": 90, "net": "5V"},
+                  {"number": "2", "at": [0, -30], "dir": 270, "net": "FB"}]},
+        {"ref": "R2", "part": "3.3k", "body": [-5, -15, 5, 15],
+         "pins": [{"number": "1", "at": [0, 30], "dir": 90, "net": "FB"},
+                  {"number": "2", "at": [0, -30], "dir": 270, "net": "GND"}]}
+      ]
+    },
+    {
+      "name": "ldo3v3",
+      "components": [
+        {
+          "ref": "U2", "part": "AMS1117-3.3",
+          "body": [-40, -35, 40, 35],
+          "pins": [
+            {"number": "1", "name": "GND", "at": [-55, 0], "dir": 180, "net": "GND"},
+            {"number": "2", "name": "VOUT", "at": [55, 10], "dir": 0, "net": "3V3"},
+            {"number": "3", "name": "VIN", "at": [55, -10], "dir": 0, "net": "5V"}
+          ]
+        },
+        {"ref": "C4", "part": "10uF", "body": [-10, -5, 10, 5],
+         "pins": [{"number": "1", "at": [0, 15], "dir": 90, "net": "5V"},
+                  {"number": "2", "at": [0, -15], "dir": 270, "net": "GND"}]},
+        {"ref": "C5", "part": "22uF", "body": [-10, -5, 10, 5],
+         "pins": [{"number": "1", "at": [0, 15], "dir": 90, "net": "3V3"},
+                  {"number": "2", "at": [0, -15], "dir": 270, "net": "GND"}]}
+      ]
+    }
+  ],
+  "nets": {
+    "note": "跨模块网络：5V / GND / 3V3 用网络标签；模块内部优先导线。5V 在 buck5v 里由 VOUT 经上游命名，这里只演示标签连接。"
+  }
+}

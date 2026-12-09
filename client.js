@@ -98,36 +98,93 @@ window.__ModuleLoader__.load({
       h('div', { style: { width: `${pct(score)}%`, height: '100%', background: pct(score) >= threshold ? '#2e7d32' : '#e08a00' } }),
       h('div', { title: `通过分 ${threshold}`, style: { position: 'absolute', left: `calc(${pct(threshold)}% - 1px)`, top: -2, bottom: -2, width: 2, background: 'currentColor', opacity: 0.55 } }));
 
-    /** 最近 N 次的迷你折线：横轴时间、纵轴分数，虚线为通过分 */
-    function Sparkline({ entries, threshold, width = 320, height = 64 }) {
-      if (!entries.length) return h('div', { style: cardHint }, '还没有数据点。');
-      const pts = entries.slice(-12);
-      const stepX = pts.length > 1 ? (width - 8) / (pts.length - 1) : 0;
-      const y = (v) => height - 8 - (pct(v) / 100) * (height - 16);
-      const coords = pts.map((p, i) => [4 + i * stepX, y(p.score)]);
-      const line = coords.map(([x, yy]) => `${x.toFixed(1)},${yy.toFixed(1)}`).join(' ');
+    /** 把留档整理成一条连续序列：日历模式补齐空档为 0，按次数模式取最近 N 次 */
+    function buildSeries(history, opts) {
+      const { mode, bucket, anchor, windowN } = opts;
+      const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const byDay = new Map();
+      for (const h of history) {
+        const k = dayKey(new Date(h.at));
+        if (!byDay.has(k) || h.score > byDay.get(k)) byDay.set(k, h.score);
+      }
+      if (mode === 'runs') {
+        const list = history.slice(0, windowN || history.length).reverse();
+        return list.map((h) => ({ label: new Date(h.at).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' }), full: new Date(h.at).toLocaleString(), value: h.score }));
+      }
+      const a = new Date(anchor);
+      const out = [];
+      if (bucket === 'day') {
+        const y = a.getFullYear(), m = a.getMonth();
+        const days = new Date(y, m + 1, 0).getDate();
+        for (let d = 1; d <= days; d++) {
+          const key = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+          out.push({ label: String(d), full: key, value: byDay.get(key) ?? 0, empty: !byDay.has(key) });
+        }
+        return out;
+      }
+      if (bucket === 'week') {
+        const startDay = new Date(a);
+        startDay.setDate(startDay.getDate() - ((startDay.getDay() + 6) % 7));
+        for (let i = 0; i < 7; i++) {
+          const d = new Date(startDay); d.setDate(startDay.getDate() + i);
+          const key = dayKey(d);
+          out.push({ label: ['一二三四五六日'][i], full: key, value: byDay.get(key) ?? 0, empty: !byDay.has(key) });
+        }
+        return out;
+      }
+      if (bucket === 'month') {
+        const y = a.getFullYear();
+        for (let m = 0; m < 12; m++) {
+          const prefix = `${y}-${String(m + 1).padStart(2, '0')}`;
+          let v = 0, has = false;
+          for (const [k, score] of byDay) if (k.startsWith(prefix)) { has = true; if (score > v) v = score; }
+          out.push({ label: `${m + 1}`, full: prefix, value: has ? v : 0, empty: !has });
+        }
+        return out;
+      }
+      const y = a.getFullYear();
+      for (let i = -2; i <= 0; i++) {
+        const year = y + i;
+        const prefix = `${year}-`;
+        let v = 0, has = false;
+        for (const [k, score] of byDay) if (k.startsWith(prefix)) { has = true; if (score > v) v = score; }
+        out.push({ label: String(year), full: String(year), value: has ? v : 0, empty: !has });
+      }
+      return out;
+    }
+
+    /** 折线：空档断线，不把 0 连成谷 */
+    function LineChart({ points, threshold, width = 360, height = 90 }) {
+      const n = points.length;
+      if (!n) return h('div', { style: cardHint }, '还没有数据点。');
+      const stepX = n > 1 ? (width - 10) / (n - 1) : 0;
+      const y = (v) => height - 10 - (pct(v) / 100) * (height - 20);
+      const dots = points.map((p, i) => ({ x: 5 + i * stepX, y: y(p.value), p })).filter((d) => !d.p.empty);
+      const segs = [];
+      let cur = [];
+      points.forEach((p, i) => {
+        if (p.empty) { if (cur.length) segs.push(cur); cur = []; return; }
+        cur.push([5 + i * stepX, y(p.value)]);
+      });
+      if (cur.length) segs.push(cur);
       const ty = y(threshold);
       return h('svg', { width: '100%', height, viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': '分数趋势' },
-        h('line', { x1: 4, x2: width - 4, y1: ty, y2: ty, stroke: 'currentColor', strokeOpacity: 0.35, strokeDasharray: '4 4', strokeWidth: 1 }),
-        h('polyline', { points: line, fill: 'none', stroke: '#247bbf', strokeWidth: 2, strokeLinejoin: 'round' }),
-        coords.map(([x, yy], i) => h('circle', { key: i, cx: x, cy: yy, r: 2.6, fill: pts[i].score >= threshold ? '#2e7d32' : '#e08a00' })),
+        h('line', { x1: 4, x2: width - 4, y1: ty, y2: ty, stroke: 'currentColor', strokeOpacity: 0.3, strokeDasharray: '4 4', strokeWidth: 1 }),
+        segs.map((seg, i) => h('polyline', { key: i, points: seg.map(([x, yy]) => `${x.toFixed(1)},${yy.toFixed(1)}`).join(' '), fill: 'none', stroke: '#247bbf', strokeWidth: 2, strokeLinejoin: 'round' })),
+        dots.map((d, i) => h('circle', { key: i, cx: d.x, cy: d.y, r: 2.4, fill: d.p.value >= threshold ? '#2e7d32' : '#e08a00' })),
       );
     }
 
-
-    /** 竖直条形：分组最佳分，高度按满分 100 的比例 */
-    function Bars({ items, threshold }) {
-      if (!items.length) return h('div', { style: cardHint }, '还没有可统计的数据。');
-      const shown = items.slice(0, 12);
-      const H = 96;
-      return h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 6, height: H + 26, marginTop: 10 } },
-        shown.map((it) => h('div', { key: it.label, style: { flex: 1, minWidth: 22, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3 } },
-          h('div', { style: { fontSize: 10, fontWeight: 600, opacity: 0.9 } }, it.value.toFixed(0)),
+    /** 柱状：一次画满整个区间，空档为 0 高度并淡显 */
+    function ColumnChart({ points, threshold, height = 96 }) {
+      if (!points.length) return h('div', { style: cardHint }, '还没有数据。');
+      return h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 2, height: height + 22, marginTop: 8 } },
+        points.map((p, i) => h('div', { key: i, style: { flex: 1, minWidth: 6, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1 } },
           h('div', {
-            title: `${it.full || it.label}：${it.value.toFixed(1)}`,
-            style: { width: '72%', height: `${Math.max(2, (pct(it.value) / 100) * H)}px`, borderRadius: '4px 4px 0 0', background: it.value >= threshold ? '#2e7d32' : '#e08a00' },
+            title: `${p.full}：${p.value.toFixed ? p.value.toFixed(1) : p.value}`,
+            style: { width: '70%', height: `${Math.max(p.empty ? 1 : 2, (pct(p.value) / 100) * height)}px`, borderRadius: '3px 3px 0 0', background: p.empty ? 'transparent' : (p.value >= threshold ? '#2e7d32' : '#e08a00'), opacity: p.empty ? 0.25 : 1, border: p.empty ? '1px dashed currentColor' : 'none' },
           }),
-          h('div', { style: { fontSize: 10, opacity: 0.65, maxWidth: 56, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: it.full || it.label }, it.label),
+          h('div', { style: { fontSize: 9, opacity: 0.55, maxWidth: 24, overflow: 'hidden', whiteSpace: 'nowrap' }, title: p.full }, p.label),
         )),
       );
     }
@@ -212,7 +269,10 @@ window.__ModuleLoader__.load({
 
       const t = (x) => tr(state?.lang, x);
       const threshold = state?.threshold ?? 95;
-      const [period, setPeriod] = React.useState('page');
+      const [chartMode, setChartMode] = React.useState('calendar');
+      const [bucket, setBucket] = React.useState('day');
+      const [windowN, setWindowN] = React.useState(10);
+      const [anchor, setAnchor] = React.useState(() => new Date());
       const history = state?.history || [];
       const todos = state?.todos || [];
       const pendingTodos = todos.filter((t) => !t.done);
@@ -230,33 +290,10 @@ window.__ModuleLoader__.load({
         return [...map.values()].sort((a, b) => (a.severity === b.severity ? b.count - a.count : a.severity === 'hard' ? -1 : 1));
       }, [selected]);
 
-      const barItems = React.useMemo(() => {
-        const weekKey = (d) => {
-          const t0 = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-          const day = (t0.getUTCDay() + 6) % 7;
-          t0.setUTCDate(t0.getUTCDate() - day + 3);
-          const first = new Date(Date.UTC(t0.getUTCFullYear(), 0, 4));
-          const week = 1 + Math.round(((t0 - first) / 86400000 - 3 + ((first.getUTCDay() + 6) % 7)) / 7);
-          return `${t0.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
-        };
-        if (period === 'page') {
-          const byPath = new Map();
-          for (const h of history) {
-            const cur = byPath.get(h.path);
-            if (!cur) byPath.set(h.path, { label: (h.file || h.path).split('/').slice(-1)[0], full: h.file || h.path, value: h.score, at: h.at });
-            else if (h.score > cur.value) { cur.value = h.score; cur.at = h.at; }
-          }
-          return [...byPath.values()].sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, 12);
-        }
-        const groups = new Map();
-        for (const h of history) {
-          const d = new Date(h.at);
-          const key = period === 'week' ? weekKey(d) : period === 'month' ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` : String(d.getFullYear());
-          const cur = groups.get(key);
-          if (!cur || h.score > cur.value) groups.set(key, { label: key.replace(/^\d{4}-/, ''), full: key, value: h.score });
-        }
-        return [...groups.values()].sort((a, b) => (a.full < b.full ? 1 : -1)).slice(0, 12);
-      }, [period, history]);
+      const series = React.useMemo(
+        () => buildSeries(history, { mode: chartMode, bucket, anchor, windowN }),
+        [history, chartMode, bucket, anchor, windowN],
+      );
 
       const perPage = React.useMemo(() => {
         const map = new Map();
@@ -343,20 +380,56 @@ window.__ModuleLoader__.load({
         h('div', { style: card },
           h('div', { style: cardHead },
             h('span', { style: cardTitle }, '分数趋势'),
-            h('span', { style: cardHint }, `最近 ${Math.min(12, history.length)} 次；虚线为通过分 ${threshold}`)),
-          h(Sparkline, { entries: history.slice(0, 12).reverse(), threshold }),
-          history.length ? h('div', { style: { ...cardHint, marginTop: 4 } },
-            `最低 ${Math.min(...history.slice(0, 12).map((x) => x.score)).toFixed(1)} · 最高 ${Math.max(...history.slice(0, 12).map((x) => x.score)).toFixed(1)}`) : null,
-          h('div', { style: { marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.18))' } },
-            h('div', { style: { ...row, marginBottom: 2 } },
-              h('span', { style: { fontWeight: 600 } }, '最佳分（柱状）'),
-              h('span', { style: cardHint }, '柱子越高越好；绿=达标'),
+            h('span', { style: cardHint }, `虚线为通过分 ${threshold}`),
+            h('span', { style: { flex: 1 } }),
+            [['calendar', '日历'], ['runs', '按次数']].map(([k, label]) => h('button', {
+              key: k, onClick: () => setChartMode(k),
+              style: { ...btn, padding: '1px 8px', fontSize: 12, fontWeight: chartMode === k ? 700 : 400, borderColor: chartMode === k ? 'var(--dsh-accent-color, #247bbf)' : undefined },
+            }, label)),
+          ),
+          chartMode === 'calendar'
+            ? h('div', { style: { ...row, gap: 6, marginBottom: 4 } },
+              [['day', '日'], ['week', '周'], ['month', '月'], ['year', '年']].map(([k, label]) => h('button', {
+                key: k, onClick: () => setBucket(k),
+                style: { ...btn, padding: '1px 8px', fontSize: 12, fontWeight: bucket === k ? 700 : 400, borderColor: bucket === k ? 'var(--dsh-accent-color, #247bbf)' : undefined },
+              }, label)),
               h('span', { style: { flex: 1 } }),
-              [['page', '按页'], ['week', '按周'], ['month', '按月'], ['year', '按年']].map(([k, label]) => h('button', {
-                key: k, onClick: () => setPeriod(k),
-                style: { ...btn, padding: '1px 8px', fontSize: 12, fontWeight: period === k ? 700 : 400, borderColor: period === k ? 'var(--dsh-accent-color, #247bbf)' : undefined },
-              }, t(label)))),
-            h(Bars, { items: barItems, threshold }),
+              h('button', { style: { ...btn, padding: '0 8px' }, onClick: () => {
+                const d = new Date(anchor);
+                if (bucket === 'day') d.setMonth(d.getMonth() - 1);
+                else if (bucket === 'week') d.setDate(d.getDate() - 7);
+                else if (bucket === 'month') d.setFullYear(d.getFullYear() - 1);
+                else d.setFullYear(d.getFullYear() - 3);
+                setAnchor(d);
+              } }, '◀'),
+              h('span', { style: { ...cardHint, minWidth: 96, textAlign: 'center' } },
+                bucket === 'day' ? `${anchor.getFullYear()}-${String(anchor.getMonth() + 1).padStart(2, '0')}`
+                  : bucket === 'week' ? '当周'
+                    : bucket === 'month' ? `${anchor.getFullYear()} 年`
+                      : `${anchor.getFullYear() - 2}—${anchor.getFullYear()}`),
+              h('button', { style: { ...btn, padding: '0 8px' }, onClick: () => {
+                const d = new Date(anchor);
+                if (bucket === 'day') d.setMonth(d.getMonth() + 1);
+                else if (bucket === 'week') d.setDate(d.getDate() + 7);
+                else if (bucket === 'month') d.setFullYear(d.getFullYear() + 1);
+                else d.setFullYear(d.getFullYear() + 3);
+                setAnchor(d);
+              } }, '▶'),
+            )
+            : h('div', { style: { ...row, gap: 6, marginBottom: 4 } },
+              h('span', { style: cardHint }, '最近'),
+              [5, 10, 15, 30, 0].map((n) => h('button', {
+                key: n, onClick: () => setWindowN(n),
+                style: { ...btn, padding: '1px 8px', fontSize: 12, fontWeight: windowN === n ? 700 : 400, borderColor: windowN === n ? 'var(--dsh-accent-color, #247bbf)' : undefined },
+              }, n === 0 ? '全部' : `${n} 次`)),
+            ),
+          h(LineChart, { points: series, threshold }),
+          h('div', { style: { marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.18))' } },
+            h('div', { style: { ...row, marginBottom: 2 } },
+              h('span', { style: { fontWeight: 600 } }, '柱状对比'),
+              h('span', { style: cardHint }, '一次画满整个区间；空档为 0，虚线柱表示当天无记录'),
+            ),
+            h(ColumnChart, { points: series, threshold }),
           ),
         ),
 

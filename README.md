@@ -36,6 +36,21 @@ dsh plugin add ./plugin      # 或在 DSH「插件 → 添加插件」选本目�
 ```
 package.json  cordis.patch.yml  index.js  client.js
 locale/{en,zh}.json  icon.svg  docs/{DETAIL.md,preview.svg}
+engine/schopt/**         # 审核引擎（完整源码，可独立运行）
+engine/tests/            # 引擎单元测试（68 个用例）
+engine/testdata/         # 样本工程（drv8701e）
+engine/docs/             # 规则表 / manifest schema / 方案说明
+engine/README.md         # 引擎自身的说明与 CLI 用法
+RELEASE.md               # 发版/上市场步骤
+AGENTS.md                # AI 必须遵守的核查闭环
+```
+
+## 目录（旧）
+
+
+```
+package.json  cordis.patch.yml  index.js  client.js
+locale/{en,zh}.json  icon.svg  docs/{DETAIL.md,preview.svg}
 engine/schopt/**         # 审核引擎（从主仓同步）
 RELEASE.md               # 发版/上市场步骤
 ```
