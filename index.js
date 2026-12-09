@@ -19,7 +19,7 @@ const ENGINE_DIR = join(HERE, 'engine');
 const ROUTE = '/api/jlc-sch';
 
 const DEFAULTS = {
-  threshold: 85,
+  threshold: 95,
   // 默认：达到阈值就直接继续画，不再等用户确认
   autoProceed: true,
   // 默认：不打断会话；打开后先展示预览等用户点“通过”

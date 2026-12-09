@@ -21,7 +21,7 @@ dsh plugin add ./plugin      # 或在 DSH「插件 → 添加插件」选本目�
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `threshold` | 85 | PASS 最低分（硬违规必须为 0） |
+| `threshold` | 95 | PASS 最低分（硬违规必须为 0） |
 | `autoProceed` | true | 达标即放行，不打断等待 |
 | `allowReview` | false | 先看图再放行 |
 

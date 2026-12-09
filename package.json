@@ -1,6 +1,6 @@
 {
   "name": "dsh-jlc-schematic-drawer",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "JLC schematic reviewer for AI-drawn EasyEDA schematics: verify, report, preview and auto-accept by threshold.",
   "type": "module",
   "license": "MIT",
@@ -23,13 +23,23 @@
     "LICENSE",
     "CHANGELOG.md"
   ],
-  "keywords": ["dsh-plugin", "easyeda", "schematic", "eda", "lceda"],
+  "keywords": [
+    "dsh-plugin",
+    "easyeda",
+    "schematic",
+    "eda",
+    "lceda"
+  ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   }
 }
