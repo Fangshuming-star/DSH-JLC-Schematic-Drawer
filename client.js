@@ -109,7 +109,11 @@ window.__ModuleLoader__.load({
       }
       if (mode === 'runs') {
         const list = history.slice(0, windowN || history.length).reverse();
-        return list.map((h) => ({ label: new Date(h.at).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' }), full: new Date(h.at).toLocaleString(), value: h.score }));
+        return list.map((h) => ({
+          label: new Date(h.at).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' }),
+          full: `${h.file || h.path}\n${new Date(h.at).toLocaleString()}`,
+          value: h.score, path: h.path, file: h.file,
+        }));
       }
       const a = new Date(anchor);
       const out = [];
@@ -176,10 +180,14 @@ window.__ModuleLoader__.load({
     }
 
     /** 柱状：一次画满整个区间，空档为 0 高度并淡显 */
-    function ColumnChart({ points, threshold, height = 96 }) {
+    function ColumnChart({ points, threshold, height = 96, onPick }) {
       if (!points.length) return h('div', { style: cardHint }, '还没有数据。');
       return h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 2, height: height + 22, marginTop: 8 } },
-        points.map((p, i) => h('div', { key: i, style: { flex: 1, minWidth: 6, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1 } },
+        points.map((p, i) => h('div', {
+          key: i, title: `${p.full || p.label}：${p.value.toFixed ? p.value.toFixed(1) : p.value}`,
+          onClick: () => onPick && onPick(p),
+          style: { flex: 1, minWidth: 6, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1, cursor: onPick ? 'pointer' : 'default' },
+        },
           h('div', {
             title: `${p.full}：${p.value.toFixed ? p.value.toFixed(1) : p.value}`,
             style: { width: '70%', height: `${Math.max(p.empty ? 1 : 2, (pct(p.value) / 100) * height)}px`, borderRadius: '3px 3px 0 0', background: p.empty ? 'transparent' : (p.value >= threshold ? '#2e7d32' : '#e08a00'), opacity: p.empty ? 0.25 : 1, border: p.empty ? '1px dashed currentColor' : 'none' },
@@ -245,6 +253,20 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(id);
       }, [toast]);
 
+      React.useEffect(() => {
+        if (uiSynced.current || !state?.ui) return;
+        uiSynced.current = true;
+        const u = state.ui;
+        if (u.chartMode) setChartMode(u.chartMode);
+        if (u.bucket) setBucket(u.bucket);
+        if (typeof u.windowN === 'number') setWindowN(u.windowN);
+        if (u.focusPath !== undefined) setFocusPath(u.focusPath);
+        if (typeof u.zoom === 'number') setZoom(u.zoom);
+        setPan({ x: Number(u.panX) || 0, y: Number(u.panY) || 0 });
+      }, [state]);
+
+      const saveUi = (patchUi) => void patch({ ui: patchUi });
+
       const patch = async (body) => {
         setBusy(true);
         try {
@@ -269,14 +291,40 @@ window.__ModuleLoader__.load({
 
       const t = (x) => tr(state?.lang, x);
       const threshold = state?.threshold ?? 95;
-      const [chartMode, setChartMode] = React.useState('calendar');
-      const [bucket, setBucket] = React.useState('day');
-      const [windowN, setWindowN] = React.useState(10);
+      const [chartMode, setChartMode] = React.useState('runs');
+      const [bucket, setBucket] = React.useState('month');
+      const [windowN, setWindowN] = React.useState(0);
       const [anchor, setAnchor] = React.useState(() => new Date());
+      const [focusPath, setFocusPath] = React.useState(null);
+      const [zoom, setZoom] = React.useState(1);
+      const [pan, setPan] = React.useState({ x: 0, y: 0 });
+      const dragRef = React.useRef(null);
+      const uiSynced = React.useRef(false);
       const history = state?.history || [];
       const todos = state?.todos || [];
-      const pendingTodos = todos.filter((t) => !t.done);
+      const currentPath = focusPath || state?.last?.path || null;
+      const pendingTodos = todos.filter((t) => !t.done).sort((a, b) => {
+        const cur = (x) => (x.path === currentPath ? 0 : 1);
+        if (cur(a) !== cur(b)) return cur(a) - cur(b);
+        if (a.severity !== b.severity) return a.severity === 'hard' ? -1 : 1;
+        return new Date(b.createdAt) - new Date(a.createdAt);
+      });
       const selected = selectedId ? history.find((x) => x.id === selectedId) : state?.last;
+
+      const pageHistory = React.useMemo(
+        () => (focusPath ? history.filter((h) => h.path === focusPath).slice().reverse() : []),
+        [focusPath, history],
+      );
+      const pageStats = React.useMemo(() => {
+        if (!pageHistory.length) return null;
+        const scores = pageHistory.map((h) => h.score);
+        return {
+          runs: pageHistory.length,
+          best: Math.max(...scores),
+          latest: scores[scores.length - 1],
+          file: pageHistory[pageHistory.length - 1].file,
+        };
+      }, [pageHistory]);
 
       const groups = React.useMemo(() => {
         const map = new Map();
@@ -383,14 +431,14 @@ window.__ModuleLoader__.load({
             h('span', { style: cardHint }, `虚线为通过分 ${threshold}`),
             h('span', { style: { flex: 1 } }),
             [['calendar', '日历'], ['runs', '按次数']].map(([k, label]) => h('button', {
-              key: k, onClick: () => setChartMode(k),
+              key: k, onClick: () => { setChartMode(k); saveUi({ chartMode: k }); },
               style: { ...btn, padding: '1px 8px', fontSize: 12, fontWeight: chartMode === k ? 700 : 400, borderColor: chartMode === k ? 'var(--dsh-accent-color, #247bbf)' : undefined },
             }, label)),
           ),
           chartMode === 'calendar'
             ? h('div', { style: { ...row, gap: 6, marginBottom: 4 } },
               [['day', '日'], ['week', '周'], ['month', '月'], ['year', '年']].map(([k, label]) => h('button', {
-                key: k, onClick: () => setBucket(k),
+                key: k, onClick: () => { setBucket(k); saveUi({ bucket: k }); },
                 style: { ...btn, padding: '1px 8px', fontSize: 12, fontWeight: bucket === k ? 700 : 400, borderColor: bucket === k ? 'var(--dsh-accent-color, #247bbf)' : undefined },
               }, label)),
               h('span', { style: { flex: 1 } }),
@@ -419,7 +467,7 @@ window.__ModuleLoader__.load({
             : h('div', { style: { ...row, gap: 6, marginBottom: 4 } },
               h('span', { style: cardHint }, '最近'),
               [5, 10, 15, 30, 0].map((n) => h('button', {
-                key: n, onClick: () => setWindowN(n),
+                key: n, onClick: () => { setWindowN(n); saveUi({ windowN: n }); },
                 style: { ...btn, padding: '1px 8px', fontSize: 12, fontWeight: windowN === n ? 700 : 400, borderColor: windowN === n ? 'var(--dsh-accent-color, #247bbf)' : undefined },
               }, n === 0 ? '全部' : `${n} 次`)),
             ),
@@ -429,9 +477,30 @@ window.__ModuleLoader__.load({
               h('span', { style: { fontWeight: 600 } }, '柱状对比'),
               h('span', { style: cardHint }, '一次画满整个区间；空档为 0，虚线柱表示当天无记录'),
             ),
-            h(ColumnChart, { points: series, threshold }),
+            h(ColumnChart, {
+              points: series, threshold,
+              onPick: (p) => { if (p.path) { setFocusPath(p.path); saveUi({ focusPath: p.path }); } },
+            }),
           ),
         ),
+
+        /* ── 专项查看：某一页的曲线与统计 ── */
+        focusPath && pageStats ? h('div', { style: card },
+          h('div', { style: cardHead },
+            h('span', { style: cardTitle }, '专项查看'),
+            h('span', { style: cardHint }, pageStats.file || focusPath),
+            h('span', { style: { flex: 1 } }),
+            h('button', { style: btn, onClick: () => { setFocusPath(null); saveUi({ focusPath: null }); } }, '返回全部'),
+          ),
+          h('div', { style: row },
+            h('span', null, `次数 ${pageStats.runs}`),
+            h('span', null, `最佳 ${pageStats.best.toFixed(1)}`),
+            h('span', null, `最近 ${pageStats.latest.toFixed(1)}`),
+            chip(pageStats.best >= threshold ? '达标' : '未达标', pageStats.best >= threshold ? '#2e7d32' : '#8a6d00'),
+          ),
+          h(LineChart, { points: buildSeries(pageHistory, { mode: 'runs', windowN: 0 }), threshold }),
+          h(ColumnChart, { points: buildSeries(pageHistory, { mode: 'runs', windowN: 0 }), threshold, height: 72 }),
+        ) : null,
 
         /* ── 本轮结果 ── */
         h('div', { style: card },
@@ -450,16 +519,16 @@ window.__ModuleLoader__.load({
         ),
 
         /* ── 原理图待办（开关打开后才显示） ── */
-        state?.autoTodo ? h('div', { style: card },
+        state?.autoTodo !== 'off' ? h('div', { style: card },
           h('div', { style: cardHead },
             h('span', { style: cardTitle }, t('原理图待办')),
             pendingTodos.length ? chip(`${pendingTodos.length} 条待修`, '#b3261e') : chip('无待办', '#2e7d32'),
-            h('span', { style: cardHint }, '硬违规会自动入列；软建议可点“转待办”加入'),
+            h('span', { style: cardHint }, state?.autoTodo === 'all' ? '全自动：所有问题都在列' : '只收硬违规；软建议可点“转待办”'),
             h('span', { style: { flex: 1 } }),
             h('button', { style: btn, onClick: () => void clearDone() }, '清除已完成'),
           ),
           todos.length === 0 ? h('div', { style: cardHint }, '还没有待办。跑一次审核，硬违规会自动变成待办。') : null,
-          todos.slice(0, 20).map((t) => h('div', { key: t.id, style: { display: 'flex', alignItems: 'flex-start', gap: 8, padding: '6px 0', borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.18))', opacity: t.done ? 0.5 : 1 } },
+          pendingTodos.map((t) => h('div', { key: t.id, style: { display: 'flex', alignItems: 'flex-start', gap: 8, padding: '6px 0', borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.18))', opacity: t.done ? 0.5 : 1 } },
             h('input', { type: 'checkbox', checked: !!t.done, onChange: () => void toggleTodo(t) }),
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: row },
@@ -491,11 +560,20 @@ window.__ModuleLoader__.load({
               h('div', { style: cardHint }, '打开：即使达标也先停下来，等你看完预览点继续；适合终版或投板前。'),
             ),
           ),
-          h('label', { style: { ...row, marginTop: 6 } },
-            h('input', { type: 'checkbox', checked: !!state?.autoTodo, disabled: busy, onChange: (e) => void patch({ autoTodo: e.target.checked }) }),
+          h('div', { style: { ...row, marginTop: 6 } },
             h('div', null,
-              h('div', { style: { fontWeight: 600 } }, '启用原理图待办'),
-              h('div', { style: cardHint }, t('开启后，硬违规会自动变成原理图待办')),
+              h('div', { style: { fontWeight: 600 } }, '原理图待办（自动模式）'),
+              h('div', { style: cardHint }, '关闭 / 只收硬违规 / 全部自动（含软建议，改完直接打钩即可）'),
+            ),
+            h('span', { style: { flex: 1 } }),
+            h('select', {
+              value: state?.autoTodo || 'off', disabled: busy,
+              onChange: (e) => void patch({ autoTodo: e.target.value }),
+              style: { padding: '3px 8px', borderRadius: 8 },
+            },
+              h('option', { value: 'off' }, '关闭'),
+              h('option', { value: 'hard' }, '只收硬违规'),
+              h('option', { value: 'all' }, '全部自动'),
             ),
           ),
           h('div', { style: { ...row, marginTop: 8 } },
@@ -546,12 +624,39 @@ window.__ModuleLoader__.load({
         h('div', { style: card },
           h('div', { style: cardHead }, h('span', { style: cardTitle }, '图纸预览'), h('span', { style: cardHint }, '引擎渲染的 SVG，和 EDA 显示有细微差别')),
           selected?.svgPath
-            ? h('div', { style: { background: '#fff', borderRadius: 8, padding: 8, display: 'flex', justifyContent: 'center' } },
+            ? h('div', {
+              style: { position: 'relative', background: '#fff', borderRadius: 8, height: 420, overflow: 'hidden', cursor: 'grab', touchAction: 'none' },
+              onWheel: (e) => {
+                const z = Math.min(8, Math.max(0.3, zoom * (e.deltaY < 0 ? 1.15 : 0.87)));
+                setZoom(z);
+                saveUi({ zoom: z });
+              },
+              onMouseDown: (e) => { dragRef.current = { x: e.clientX - pan.x, y: e.clientY - pan.y }; },
+              onMouseMove: (e) => {
+                if (!dragRef.current) return;
+                setPan({ x: e.clientX - dragRef.current.x, y: e.clientY - dragRef.current.y });
+              },
+              onMouseUp: () => {
+                if (!dragRef.current) return;
+                dragRef.current = null;
+                saveUi({ panX: pan.x, panY: pan.y });
+              },
+              onMouseLeave: () => { dragRef.current = null; },
+            },
               h('img', {
-                alt: '原理图预览',
+                alt: '原理图预览', draggable: false,
                 src: `${ROUTE}/preview.svg?id=${encodeURIComponent(selected.id)}`,
-                style: { maxWidth: '100%', maxHeight: 460, objectFit: 'contain' },
-              }))
+                style: {
+                  position: 'absolute', left: '50%', top: '50%', maxWidth: '96%', maxHeight: '96%',
+                  transform: `translate(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px)) scale(${zoom})`,
+                  transformOrigin: 'center center', userSelect: 'none',
+                },
+              }),
+              h('div', { style: { position: 'absolute', right: 8, top: 8, display: 'flex', gap: 6 } },
+                h('button', { style: { ...btn, padding: '1px 8px', fontSize: 12, background: 'rgba(255,255,255,.85)', color: '#333' }, onClick: () => { setZoom(1); setPan({ x: 0, y: 0 }); saveUi({ zoom: 1, panX: 0, panY: 0 }); } }, '复位'),
+                h('span', { style: { ...cardHint, alignSelf: 'center', color: '#333' } }, `${Math.round(zoom * 100)}%`),
+              ),
+            )
             : h('div', { style: cardHint }, '审核一页后这里会画出它的 SVG。'),
           selected ? h('div', { style: { marginTop: 6 } },
             h('a', { href: `${ROUTE}/report.json?id=${encodeURIComponent(selected.id)}`, target: '_blank', rel: 'noreferrer', style: { opacity: 0.75 } }, '打开完整报告 JSON')) : null,
@@ -561,7 +666,12 @@ window.__ModuleLoader__.load({
         h('div', { style: card },
           h('div', { style: cardHead }, h('span', { style: cardTitle }, '按页汇总'), h('span', { style: cardHint }, '同一页只看最佳与最近，不看流水账')),
           perPage.length === 0 ? h('div', { style: cardHint }, '还没有记录。') : null,
-          perPage.slice(0, 10).map((p) => h('div', { key: p.path, style: { ...row, padding: '6px 0', borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.18))' } },
+          perPage.slice(0, 30).map((p) => h('div', {
+            key: p.path,
+            onClick: () => { setFocusPath(p.path); saveUi({ focusPath: p.path }); },
+            title: '点击只查看这一页',
+            style: { ...row, padding: '6px 0', cursor: 'pointer', borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.18))', background: focusPath === p.path ? 'var(--dsh-panel-bg, rgba(127,127,127,.12))' : 'transparent' },
+          },
             h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, p.file),
             h('span', { style: { opacity: 0.65, fontSize: 12 } }, `${p.runs} 次`),
             h('span', { style: { fontWeight: 600 } }, `最近 ${p.latest.toFixed(1)}`),

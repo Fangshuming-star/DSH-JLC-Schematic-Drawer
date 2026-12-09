@@ -27,8 +27,13 @@ const DEFAULTS = {
   allowReview: false,
   history: [],
   todos: [],
-  // 待办默认关闭：开启后才自动把硬违规沉淀成待办，并显示待办区块
-  autoTodo: false,
+  // 待办：off 关闭 / hard 只收硬违规 / all 全部自动（含软建议）
+  autoTodo: 'off',
+  // 面板视图状态（图表口径、聚焦页、缩放平移等），刷新后保持
+  ui: {
+    chartMode: 'runs', bucket: 'month', windowN: 0, focusPath: null,
+    zoom: 1, panX: 0, panY: 0,
+  },
   // 有意悬空的引脚模式，逗号分隔，如 J1.3,J*.4
   ncPins: '',
   lang: 'zh',
@@ -45,7 +50,14 @@ function stateFile() {
 function loadState() {
   try {
     const raw = JSON.parse(readFileSync(stateFile(), 'utf8'));
-    return { ...DEFAULTS, ...raw, history: Array.isArray(raw.history) ? raw.history : [], todos: Array.isArray(raw.todos) ? raw.todos : [] };
+    const auto = raw.autoTodo === true ? 'hard' : raw.autoTodo === false || raw.autoTodo === undefined ? 'off' : raw.autoTodo;
+    return {
+      ...DEFAULTS, ...raw,
+      autoTodo: ['off', 'hard', 'all'].includes(auto) ? auto : 'off',
+      ui: { ...DEFAULTS.ui, ...(raw.ui || {}) },
+      history: Array.isArray(raw.history) ? raw.history : [],
+      todos: Array.isArray(raw.todos) ? raw.todos : [],
+    };
   } catch {
     return { ...DEFAULTS, last: null, history: [], todos: [] };
   }
@@ -130,30 +142,42 @@ function runVerify(inputPath, state) {
 }
 
 
-/** 把一次审核里“必须修”的问题沉淀成待办；返回新增条数。 */
+/** 审核后重建该页的待办：按 level 决定收哪些；同一页同规则同元素不重复；无条数上限。 */
 function absorbTodos(state, last) {
-  const existing = new Set(state.todos.filter((t) => !t.done).map((t) => `${t.path}|${t.rule}|${t.message}`));
-  let added = 0;
-  for (const f of last.findings || []) {
-    if (f.severity !== 'hard') continue;
-    const key = `${last.path}|${f.rule}|${f.message}`;
-    if (existing.has(key)) continue;
-    existing.add(key);
-    state.todos.unshift({
-      id: `t${Date.now().toString(36)}${(added + 1).toString(36)}`,
+  const level = state.autoTodo;
+  if (level === 'off') return 0;
+  const norm = (t) => String(t || '').replace(/\d+(\.\d+)?/g, '#');
+  const keyOf = (path, f) => {
+    const refs = (f.elements || []).map((e) => String(e.id || e.ref || '')).filter(Boolean).sort().join(',');
+    return `${path}|${f.rule}|${refs || norm(f.message)}`;
+  };
+  const prev = state.todos.filter((t) => t.path === last.path);
+  const doneKeys = new Set(prev.filter((t) => t.done).map((t) => t.key));
+  const wanted = (last.findings || []).filter((f) => (level === 'all' ? true : f.severity === 'hard'));
+  const seen = new Set();
+  const fresh = [];
+  for (const f of wanted) {
+    const key = keyOf(last.path, f);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const old = prev.find((t) => t.key === key);
+    fresh.push({
+      id: old?.id || `t${Date.now().toString(36)}${fresh.length.toString(36)}`,
+      key,
       path: last.path,
       file: last.file,
       rule: f.rule,
       severity: f.severity,
       message: f.message,
+      refs: (f.elements || []).map((e) => String(e.id || '')).filter(Boolean),
       runId: last.id,
-      createdAt: new Date().toISOString(),
-      done: false,
+      createdAt: old?.createdAt || new Date().toISOString(),
+      done: doneKeys.has(key),
     });
-    added += 1;
   }
-  state.todos = state.todos.slice(0, 200);
-  return added;
+  const others = state.todos.filter((t) => t.path !== last.path);
+  state.todos = [...fresh, ...others];
+  return fresh.filter((t) => !t.done).length;
 }
 
 function pruneHistory(state) {
@@ -195,6 +219,7 @@ export function apply(ctx) {
         history: current.history,
         todos: current.todos,
         autoTodo: current.autoTodo,
+        ui: current.ui,
         ncPins: current.ncPins,
         lang: current.lang,
         previewUrl: current.last ? `${ROUTE}/preview.svg?id=${current.last.id}` : null,
@@ -214,7 +239,9 @@ export function apply(ctx) {
       }
       if (typeof body.autoProceed === 'boolean') next.autoProceed = body.autoProceed;
       if (typeof body.allowReview === 'boolean') next.allowReview = body.allowReview;
-      if (typeof body.autoTodo === 'boolean') next.autoTodo = body.autoTodo;
+      if (typeof body.autoTodo === 'boolean') next.autoTodo = body.autoTodo ? 'hard' : 'off';
+      if (['off', 'hard', 'all'].includes(body.autoTodo)) next.autoTodo = body.autoTodo;
+      if (body.ui && typeof body.ui === 'object') next.ui = { ...next.ui, ...body.ui };
       if (typeof body.ncPins === 'string') next.ncPins = body.ncPins.slice(0, 500);
       if (body.lang === 'zh' || body.lang === 'en') next.lang = body.lang;
       saveState(next);
@@ -234,7 +261,7 @@ export function apply(ctx) {
       current.last = result.last;
       current.history = [historyEntry(result.last), ...current.history.filter((h) => h.id !== result.last.id)]
         .slice(0, MAX_HISTORY);
-      const addedTodos = current.autoTodo ? absorbTodos(current, result.last) : 0;
+      const addedTodos = absorbTodos(current, result.last);
       saveState(current);
       pruneHistory(current);
       return json(200, { ok: true, todosAdded: addedTodos, ...current, previewUrl: `${ROUTE}/preview.svg?id=${result.last.id}` });
@@ -270,9 +297,10 @@ export function apply(ctx) {
           id: `t${Date.now().toString(36)}`,
           path, file: path.split(/[\\/]/).slice(-2).join('/'),
           rule, severity: String(body.severity || 'soft'), message,
+          key: `${path}|${rule}|${String(body.refs || '') || message}`,
+          refs: body.refs ? String(body.refs).split(',').filter(Boolean) : [],
           runId: body.runId || null, createdAt: new Date().toISOString(), done: false,
         });
-        current.todos = current.todos.slice(0, 200);
         saveState(current);
       }
       return json(200, { ok: true, duplicate: dup, todos: current.todos });
@@ -398,7 +426,7 @@ export function apply(ctx) {
         current.last = result.last;
         current.history = [historyEntry(result.last), ...current.history.filter((h) => h.id !== result.last.id)]
           .slice(0, MAX_HISTORY);
-        const addedTodos = current.autoTodo ? absorbTodos(current, result.last) : 0;
+        const addedTodos = absorbTodos(current, result.last);
         saveState(current);
         pruneHistory(current);
         return {
