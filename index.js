@@ -372,91 +372,99 @@ export function apply(ctx) {
     });
   }
 
-  const bindTool = async () => {
-    try {
-      const { defineTool } = await import('@deepseek-ai/dsh-tools');
-      const tool = defineTool({
-        name: 'jlc_schematic_verify',
-        description:
-          'Run the JLC/EasyEDA schematic reviewer over one schematic file and return verdict, score, hard/soft counts and the top findings. ' +
-          'Use it after drawing or editing a schematic (or when the user asks whether a schematic is good enough). ' +
-          'Pass the absolute path of the .esch2 page (or the .eprj3 project). A pass needs hard = 0 and score >= threshold.',
-        parameters: {
-          path: { type: 'string', required: true, description: 'Absolute path of the schematic file to audit.' },
-        },
-        output: {
-          schema: { type: 'json' },
-          render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
-        },
-        async execute(args) {
-          const current = loadState();
-          const result = runVerify(args.path, current);
-          if (!result.ok) return { ok: false, error: result.error, stderr: result.stderr ?? null };
-          current.last = result.last;
-          current.history = [historyEntry(result.last), ...current.history.filter((h) => h.id !== result.last.id)]
-            .slice(0, MAX_HISTORY);
-          const addedTodos = current.autoTodo ? absorbTodos(current, result.last) : 0;
-          saveState(current);
-          pruneHistory(current);
-          return {
-            ok: true,
-            todosAdded: addedTodos,
-            verdict: result.last.verdict,
-            score: result.last.score,
-            threshold: result.last.threshold,
-            passed: result.last.passed,
-            hard: result.last.hard,
-            soft: result.last.soft,
-            byRule: result.last.byRule,
-            findings: result.last.findings,
-            preview: result.last.svgPath,
-            report: result.last.reportPath,
-          };
-        },
-      });
-      ctx.effect(() => ctx.tools.register(tool), 'jlc-sch: verify tool');
+  const bindTools = () => {
+    const jsonOutput = (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }];
 
-      // 待办工具：让 AI 在同一个 turn 里自己取待办、改完后勾销，不必等人转述
-      const todoTool = defineTool({
-        name: 'jlc_schematic_todos',
-        description:
-          'Read or close the schematic review todos the plugin keeps. When the panel switch is on, jlc_schematic_verify adds a todo for every hard violation. ' +
-          'After fixing an item, call this with action=done and its id, then re-run jlc_schematic_verify until hard = 0 and score >= threshold.',
-        parameters: {
-          action: { type: 'string', enum: ['list', 'done', 'clear_done'], required: true, description: 'list = pending items; done = mark one finished; clear_done = drop finished ones.' },
+    // 手写完整 JSON Schema：打包安装后无法依赖 @deepseek-ai/dsh-tools 的解析路径
+    const verifyTool = {
+      name: 'jlc_schematic_verify',
+      description:
+        'Run the JLC/EasyEDA schematic reviewer over one schematic file and return verdict, score, hard/soft counts and the top findings. ' +
+        'Use it after drawing or editing a schematic (or when the user asks whether a schematic is good enough). ' +
+        'Pass the absolute path of the .esch2 page (or the .eprj3 project). A pass needs hard = 0 and score >= threshold.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Absolute path of the schematic file to audit.' },
+        },
+        required: ['path'],
+        additionalProperties: false,
+      },
+      output: { schema: { type: 'json' }, render: jsonOutput },
+      execute: async (args) => {
+        const current = loadState();
+        const result = runVerify(args.path, current);
+        if (!result.ok) return { ok: false, error: result.error, stderr: result.stderr ?? null };
+        current.last = result.last;
+        current.history = [historyEntry(result.last), ...current.history.filter((h) => h.id !== result.last.id)]
+          .slice(0, MAX_HISTORY);
+        const addedTodos = current.autoTodo ? absorbTodos(current, result.last) : 0;
+        saveState(current);
+        pruneHistory(current);
+        return {
+          ok: true,
+          todosAdded: addedTodos,
+          verdict: result.last.verdict,
+          score: result.last.score,
+          threshold: result.last.threshold,
+          passed: result.last.passed,
+          hard: result.last.hard,
+          soft: result.last.soft,
+          byRule: result.last.byRule,
+          findings: result.last.findings,
+          preview: result.last.svgPath,
+          report: result.last.reportPath,
+        };
+      },
+    };
+
+    const todoTool = {
+      name: 'jlc_schematic_todos',
+      description:
+        'Read or close the schematic review todos the plugin keeps. When the panel switch is on, jlc_schematic_verify adds a todo for every hard violation. ' +
+        'After fixing an item, call this with action=done and its id, then re-run jlc_schematic_verify until hard = 0 and score >= threshold.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'done', 'clear_done'], description: 'list = pending items; done = mark one finished; clear_done = drop finished ones.' },
           id: { type: 'string', description: 'Todo id, required for action=done.' },
         },
-        output: {
-          schema: { type: 'json' },
-          render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
-        },
-        async execute(args) {
-          const current = loadState();
-          if (args.action === 'done') {
-            const item = current.todos.find((t) => t.id === args.id);
-            if (!item) return { ok: false, error: `找不到待办 ${args.id}` };
-            item.done = true;
-            saveState(current);
-            return { ok: true, closed: item.id, pending: current.todos.filter((t) => !t.done).length };
-          }
-          if (args.action === 'clear_done') {
-            current.todos = current.todos.filter((t) => !t.done);
-            saveState(current);
-            return { ok: true, pending: current.todos.length };
-          }
-          return {
-            ok: true,
-            pending: current.todos.filter((t) => !t.done).length,
-            items: current.todos.filter((t) => !t.done).map((t) => ({
-              id: t.id, rule: t.rule, severity: t.severity, file: t.file, message: t.message, createdAt: t.createdAt,
-            })),
-          };
-        },
-      });
-      ctx.effect(() => ctx.tools.register(todoTool), 'jlc-sch: todos tool');
-    } catch (error) {
-      ctx.logger?.warn?.(`jlc-sch: tool registration skipped: ${String(error?.message ?? error)}`);
+        required: ['action'],
+        additionalProperties: false,
+      },
+      output: { schema: { type: 'json' }, render: jsonOutput },
+      execute: async (args) => {
+        const current = loadState();
+        if (args.action === 'done') {
+          const item = current.todos.find((t) => t.id === args.id);
+          if (!item) return { ok: false, error: `找不到待办 ${args.id}` };
+          item.done = true;
+          saveState(current);
+          return { ok: true, closed: item.id, pending: current.todos.filter((t) => !t.done).length };
+        }
+        if (args.action === 'clear_done') {
+          current.todos = current.todos.filter((t) => !t.done);
+          saveState(current);
+          return { ok: true, pending: current.todos.length };
+        }
+        return {
+          ok: true,
+          pending: current.todos.filter((t) => !t.done).length,
+          items: current.todos.filter((t) => !t.done).map((t) => ({
+            id: t.id, rule: t.rule, severity: t.severity, file: t.file, message: t.message, createdAt: t.createdAt,
+          })),
+        };
+      },
+    };
+
+    for (const tool of [verifyTool, todoTool]) {
+      try {
+        ctx.effect(() => ctx.tools.register(tool), `jlc-sch: ${tool.name}`);
+      } catch (error) {
+        ctx.logger?.warn?.(`jlc-sch: register ${tool.name} failed: ${String(error?.message ?? error)}`);
+      }
     }
   };
-  void bindTool();
+  bindTools();
+
 }

@@ -79,3 +79,20 @@ curl --netrc-file _tmp_netrc -X POST --data-binary @dsh-jlc-schematic-drawer-0.1
 - 新会话里装一遍：`dsh plugin add <tgz>`，确认插件页标题/描述/图标正常；
 - 打开面板：分数、阈值、两个开关可改并持久化；
 - 让 AI 调 `jlc_schematic_verify` 跑一页真实原理图，核对返回与面板一致。
+
+
+## 6. 市场安装前必读（踩过的坑）
+
+1. **不要用 tarball 覆盖 `file:` 链接安装的同一个包**：pnpm 会删掉旧包，而旧包是指向你源码目录的符号链接，
+   结果是把源码目录一起清空（本次已发生过一次，靠发布副本恢复）。
+   正确顺序：先 `remove_bundle`，或从干净环境安装。
+2. **替换已安装包后，Host 端代码要重启 DSH 才会加载新模块**（install 回执的 applied 不代表新代码已生效）。
+   发布验证请在重启后跑一次真实工具调用。
+3. 打包后先在副本里自检，再宣布可发布：
+
+   ```bash
+   PKG_DIR=<安装目录> PAGE=<某页.esch2> node scripts/smoke.mjs
+   # 期望：tools 两个、routes 11 条、verify.ok true
+   ```
+
+4. 引擎自带测试在只读 node_modules 里会 skip 需要写盘的用例（`OK (skipped=6)`），这是设计好的兜底，不是失败。

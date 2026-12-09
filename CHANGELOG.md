@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.3
+
+- 修复市场安装后工具消失：不再 `import('@deepseek-ai/dsh-tools')`（打包环境解析不到），改为手写完整 JSON Schema 注册工具。
+
+## 0.7.2
+
+- 引擎测试改用可写临时目录并带兜底跳过，装到只读 node_modules 里也能跑（或明确 skip）。
+- 去掉多余的 README.engine.md。
+
+## 0.7.1
+
+- 开发目录与发布包对齐：plugin/engine 也带上 tests、docs、testdata、examples，避免链接安装与市场安装内容不一致。
+
 ## 0.7.0
 
 - 图表重做：日历模式一次画满整个区间（日/周/月/年），空档补 0 并以虚线柱表示；折线遇空档断开。

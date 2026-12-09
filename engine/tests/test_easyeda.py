@@ -1,5 +1,6 @@
 import json
 import unittest
+import tempfile
 from pathlib import Path
 
 from schopt.easyeda import (ImportConfig, build_manifest, chain_segments, load_project,
@@ -89,9 +90,22 @@ class ParseTest(unittest.TestCase):
 
 class ImportTest(unittest.TestCase):
     def setUp(self):
-        out = Path("out")
-        out.mkdir(exist_ok=True)
-        self.tmp = out / "_test_page.esch2"
+        # 找一个可写目录：优先临时目录，退回 cwd/out，再不行就跳过（只读安装场景）
+        self._dir = None
+        for maker in (lambda: tempfile.mkdtemp(prefix="schopt-test-"), lambda: str(Path("out").absolute())):
+            try:
+                cand = Path(maker())
+                cand.mkdir(parents=True, exist_ok=True)
+                probe = cand / ".probe"
+                probe.write_text("x", encoding="utf-8")
+                probe.unlink()
+                self._dir = str(cand)
+                break
+            except OSError:
+                continue
+        if self._dir is None:
+            self.skipTest("no writable scratch directory in this install")
+        self.tmp = Path(self._dir) / "_test_page.esch2"
         self.tmp.write_text(build_log(), encoding="utf-8")
         docs = load_project(self.tmp)
         from schopt.labels import FontMetrics
