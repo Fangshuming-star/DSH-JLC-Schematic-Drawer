@@ -3,20 +3,21 @@
  *
  * Responsibilities:
  *  - run the vendored `schopt` engine against one EasyEDA project/page;
- *  - keep the last verdict plus the user's pass threshold and two switches;
+ *  - keep the last verdict, the user's pass threshold, two switches and a run history;
  *  - expose that state to the Client panel over package-private HTTP routes;
  *  - expose the same operation to the Agent as a tool, so the AI can verify and
  *    self-correct a schematic it just drew.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ENGINE_DIR = join(HERE, 'engine');
 const ROUTE = '/api/jlc-sch';
+const MAX_HISTORY = 50;
 
 const DEFAULTS = {
   threshold: 95,
@@ -24,19 +25,23 @@ const DEFAULTS = {
   autoProceed: true,
   // 默认：不打断会话；打开后先展示预览等用户点“通过”
   allowReview: false,
+  history: [],
 };
 
-function stateFile() {
+function workDir() {
   const home = process.env.DSH_HOME || join(homedir(), '.dsh');
-  return join(home, 'jlc-schematic-drawer', 'state.json');
+  return join(home, 'jlc-schematic-drawer');
+}
+function stateFile() {
+  return join(workDir(), 'state.json');
 }
 
 function loadState() {
   try {
     const raw = JSON.parse(readFileSync(stateFile(), 'utf8'));
-    return { ...DEFAULTS, ...raw, last: raw.last ?? null };
+    return { ...DEFAULTS, ...raw, history: Array.isArray(raw.history) ? raw.history : [] };
   } catch {
-    return { ...DEFAULTS, last: null };
+    return { ...DEFAULTS, last: null, history: [] };
   }
 }
 
@@ -57,16 +62,21 @@ function pickPython() {
   return process.env.JLC_SCH_PYTHON || 'python';
 }
 
+function stamp() {
+  return new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
+}
+
 /** Run `python -m schopt verify <file>` and return a compact summary. */
 function runVerify(inputPath, state) {
   if (!inputPath || !isAbsolute(inputPath)) {
     return { ok: false, error: '需要一个绝对路径（.esch2 / .eprj3 / .eprj2 / .epru）' };
   }
   if (!existsSync(inputPath)) return { ok: false, error: `文件不存在：${inputPath}` };
-  const work = dirname(stateFile());
-  mkdirSync(work, { recursive: true });
-  const reportPath = join(work, 'last-report.json');
-  const svgPath = join(work, 'last-preview.svg');
+  const runs = join(workDir(), 'runs');
+  mkdirSync(runs, { recursive: true });
+  const id = stamp();
+  const reportPath = join(runs, `${id}.json`);
+  const svgPath = join(runs, `${id}.svg`);
   const started = Date.now();
   const proc = spawnSync(pickPython(), ['-m', 'schopt', 'verify', inputPath, '-o', reportPath, '--svg', svgPath], {
     cwd: ENGINE_DIR,
@@ -85,19 +95,18 @@ function runVerify(inputPath, state) {
     return { ok: false, error: `报告不是合法 JSON：${String(error)}` };
   }
   const counts = report.counts || {};
-  const byRule = counts.by_rule || {};
   const last = {
+    id,
     at: new Date().toISOString(),
     path: inputPath,
+    file: inputPath.split(/[\\/]/).slice(-2).join('/'),
     verdict: report.verdict,
     score: report.score,
     hard: counts.hard ?? 0,
     soft: counts.soft ?? 0,
-    byRule,
+    byRule: counts.by_rule || {},
     metrics: report.metrics || {},
-    findings: (report.findings || []).slice(0, 30).map((f) => ({
-      rule: f.rule, severity: f.severity, message: f.message,
-    })),
+    findings: (report.findings || []).slice(0, 30).map((f) => ({ rule: f.rule, severity: f.severity, message: f.message })),
     svgPath,
     reportPath,
     durationMs: Date.now() - started,
@@ -107,18 +116,45 @@ function runVerify(inputPath, state) {
   return { ok: true, last };
 }
 
+function pruneHistory(state) {
+  const runs = join(workDir(), 'runs');
+  const keep = new Set(state.history.map((h) => h.id));
+  try {
+    for (const name of readdirSync(runs)) {
+      const id = name.replace(/\.(svg|json)$/, '');
+      if (!keep.has(id)) unlinkSync(join(runs, name));
+    }
+  } catch {
+    /* 清理失败不影响主流程 */
+  }
+}
+
+function historyEntry(last) {
+  return {
+    id: last.id, at: last.at, path: last.path, file: last.file,
+    verdict: last.verdict, score: last.score, hard: last.hard, soft: last.soft,
+    byRule: last.byRule, passed: last.passed, threshold: last.threshold,
+    durationMs: last.durationMs,
+  };
+}
+
 export const inject = ['tools'];
 
 export function apply(ctx) {
-  const state = loadState();
-
   const registerRoutes = (conn) => {
     const add = (path, methods, fn, label) =>
       ctx.effect(() => conn.fetch.register({ path, methods, requestBody: 'buffered', fetch: fn }), label);
 
     add(`${ROUTE}/state`, ['GET'], async () => {
       const current = loadState();
-      return json(200, { ...current, previewUrl: current.last ? `${ROUTE}/preview.svg?v=${encodeURIComponent(current.last.at)}` : null });
+      return json(200, {
+        threshold: current.threshold,
+        autoProceed: current.autoProceed,
+        allowReview: current.allowReview,
+        last: current.last,
+        history: current.history,
+        previewUrl: current.last ? `${ROUTE}/preview.svg?id=${current.last.id}` : null,
+      });
     }, 'jlc-sch: state route');
 
     add(`${ROUTE}/config`, ['POST'], async (request) => {
@@ -149,25 +185,36 @@ export function apply(ctx) {
       const result = runVerify(body.path, current);
       if (!result.ok) return json(200, { ok: false, error: result.error, stderr: result.stderr });
       current.last = result.last;
+      current.history = [historyEntry(result.last), ...current.history.filter((h) => h.id !== result.last.id)]
+        .slice(0, MAX_HISTORY);
       saveState(current);
-      return json(200, { ok: true, ...current, previewUrl: `${ROUTE}/preview.svg?v=${encodeURIComponent(result.last.at)}` });
+      pruneHistory(current);
+      return json(200, { ok: true, ...current, previewUrl: `${ROUTE}/preview.svg?id=${result.last.id}` });
     }, 'jlc-sch: verify route');
 
-    add(`${ROUTE}/preview.svg`, ['GET'], async () => {
+    add(`${ROUTE}/preview.svg`, ['GET'], async (request) => {
       const current = loadState();
-      if (!current.last?.svgPath || !existsSync(current.last.svgPath)) {
+      const wanted = new URL(request.url).searchParams.get('id');
+      const entry = wanted ? current.history.find((h) => h.id === wanted) : current.last;
+      const id = entry?.id ?? (wanted || current.last?.id);
+      const file = id ? join(workDir(), 'runs', `${id}.svg`) : null;
+      if (!file || !existsSync(file)) {
         return new Response('no preview yet', { status: 404, headers: { 'content-type': 'text/plain' } });
       }
-      return new Response(readFileSync(current.last.svgPath), {
+      return new Response(readFileSync(file), {
         status: 200,
         headers: { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'no-store' },
       });
     }, 'jlc-sch: preview route');
 
-    add(`${ROUTE}/report.json`, ['GET'], async () => {
+    add(`${ROUTE}/report.json`, ['GET'], async (request) => {
       const current = loadState();
-      if (!current.last?.reportPath || !existsSync(current.last.reportPath)) return json(404, { ok: false });
-      return new Response(readFileSync(current.last.reportPath), {
+      const wanted = new URL(request.url).searchParams.get('id');
+      const entry = wanted ? current.history.find((h) => h.id === wanted) : current.last;
+      const id = entry?.id ?? (wanted || current.last?.id);
+      const file = id ? join(workDir(), 'runs', `${id}.json`) : null;
+      if (!file || !existsSync(file)) return json(404, { ok: false });
+      return new Response(readFileSync(file), {
         status: 200,
         headers: { 'content-type': 'application/json; charset=utf-8' },
       });
@@ -184,7 +231,6 @@ export function apply(ctx) {
     });
   }
 
-  // Agent tool：AI 画完图后自己跑一遍，拿到 verdict/score/建议再决定是否继续改图
   const bindTool = async () => {
     try {
       const { defineTool } = await import('@deepseek-ai/dsh-tools');
@@ -206,7 +252,10 @@ export function apply(ctx) {
           const result = runVerify(args.path, current);
           if (!result.ok) return { ok: false, error: result.error, stderr: result.stderr ?? null };
           current.last = result.last;
+          current.history = [historyEntry(result.last), ...current.history.filter((h) => h.id !== result.last.id)]
+            .slice(0, MAX_HISTORY);
           saveState(current);
+          pruneHistory(current);
           return {
             ok: true,
             verdict: result.last.verdict,

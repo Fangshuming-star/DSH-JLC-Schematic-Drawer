@@ -4,7 +4,7 @@ DeepSeek Harness 插件：给 AI 绘制嘉立创EDA专业版原理图的**验收
 
 - 内置零依赖审核引擎 `schopt`（engine/），读 `.esch2` / `.eprj3` / `.eprj2` / `.epru`
 - Agent 工具 `jlc_schematic_verify`：返回 verdict / score / 硬软违规 / 逐条建议
-- 界面上板：对话下方面板显示分数与问题，可设通过分、自动继续、看图确认
+- 界面面板：左侧栏入口，图形化分区显示分数/通过分/设置/问题/预览/项目记录
 
 ## 安装
 
