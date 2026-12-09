@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ENGINE_DIR = join(HERE, 'engine');
 const ROUTE = '/api/jlc-sch';
-const MAX_HISTORY = 50;
+const MAX_HISTORY = 500;
 
 const DEFAULTS = {
   threshold: 95,
@@ -27,6 +27,11 @@ const DEFAULTS = {
   allowReview: false,
   history: [],
   todos: [],
+  // 待办默认关闭：开启后才自动把硬违规沉淀成待办，并显示待办区块
+  autoTodo: false,
+  // 有意悬空的引脚模式，逗号分隔，如 J1.3,J*.4
+  ncPins: '',
+  lang: 'zh',
 };
 
 function workDir() {
@@ -79,7 +84,14 @@ function runVerify(inputPath, state) {
   const reportPath = join(runs, `${id}.json`);
   const svgPath = join(runs, `${id}.svg`);
   const started = Date.now();
-  const proc = spawnSync(pickPython(), ['-m', 'schopt', 'verify', inputPath, '-o', reportPath, '--svg', svgPath], {
+  const args = ['-m', 'schopt', 'verify', inputPath, '-o', reportPath, '--svg', svgPath];
+  const nc = String(state.ncPins || '').split(',').map((x) => x.trim()).filter(Boolean);
+  if (nc.length) {
+    const cfgPath = join(runs, `${id}.config.json`);
+    writeFileSync(cfgPath, JSON.stringify({ nc_patterns: nc }), 'utf8');
+    args.push('--config', cfgPath);
+  }
+  const proc = spawnSync(pickPython(), args, {
     cwd: ENGINE_DIR,
     encoding: 'utf8',
     timeout: 180000,
@@ -182,6 +194,9 @@ export function apply(ctx) {
         last: current.last,
         history: current.history,
         todos: current.todos,
+        autoTodo: current.autoTodo,
+        ncPins: current.ncPins,
+        lang: current.lang,
         previewUrl: current.last ? `${ROUTE}/preview.svg?id=${current.last.id}` : null,
       });
     }, 'jlc-sch: state route');
@@ -199,6 +214,9 @@ export function apply(ctx) {
       }
       if (typeof body.autoProceed === 'boolean') next.autoProceed = body.autoProceed;
       if (typeof body.allowReview === 'boolean') next.allowReview = body.allowReview;
+      if (typeof body.autoTodo === 'boolean') next.autoTodo = body.autoTodo;
+      if (typeof body.ncPins === 'string') next.ncPins = body.ncPins.slice(0, 500);
+      if (body.lang === 'zh' || body.lang === 'en') next.lang = body.lang;
       saveState(next);
       return json(200, { ok: true, ...next });
     }, 'jlc-sch: config route');
@@ -216,7 +234,7 @@ export function apply(ctx) {
       current.last = result.last;
       current.history = [historyEntry(result.last), ...current.history.filter((h) => h.id !== result.last.id)]
         .slice(0, MAX_HISTORY);
-      const addedTodos = absorbTodos(current, result.last);
+      const addedTodos = current.autoTodo ? absorbTodos(current, result.last) : 0;
       saveState(current);
       pruneHistory(current);
       return json(200, { ok: true, todosAdded: addedTodos, ...current, previewUrl: `${ROUTE}/preview.svg?id=${result.last.id}` });
@@ -377,7 +395,7 @@ export function apply(ctx) {
           current.last = result.last;
           current.history = [historyEntry(result.last), ...current.history.filter((h) => h.id !== result.last.id)]
             .slice(0, MAX_HISTORY);
-          const addedTodos = absorbTodos(current, result.last);
+          const addedTodos = current.autoTodo ? absorbTodos(current, result.last) : 0;
           saveState(current);
           pruneHistory(current);
           return {

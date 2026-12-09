@@ -13,6 +13,51 @@ window.__ModuleLoader__.load({
     const ROUTE = '/api/jlc-sch';
     const PRESETS = [{ label: '草稿', value: 85 }, { label: '送审', value: 92 }, { label: '投板', value: 95 }];
 
+
+    const I18N = {
+      '嘉立创原理图核查': 'JLC schematic review',
+      '通过分': 'Pass score',
+      '达标自动继续': 'Auto-continue when passed',
+      '我先看图再放行': 'Review the drawing first',
+      '审核设置': 'Review settings',
+      '审核对象': 'Target',
+      '重新审核': 'Re-run audit',
+      '问题与建议': 'Findings',
+      '图纸预览': 'Preview',
+      '按页汇总': 'Per page',
+      '项目记录': 'Run history',
+      '分数趋势': 'Score trend',
+      '原理图待办': 'Schematic todos',
+      '待办': 'Todos',
+      '清除已完成': 'Clear done',
+      '删除': 'Delete',
+      '转待办': 'Add to todos',
+      '导出 CSV': 'Export CSV',
+      '导出 Markdown': 'Export Markdown',
+      '回到最新一次': 'Back to latest',
+      '开启后，硬违规会自动变成原理图待办': 'When on, hard violations become schematic todos automatically',
+      '按页': 'Page',
+      '按周': 'Week',
+      '按月': 'Month',
+      '按年': 'Year',
+      '语言': 'Language',
+      '中文': 'Chinese',
+      '英文': 'English',
+      '本轮结果': 'This run',
+      '未审核': 'Not audited',
+      '这一页的判定、数量与耗时': 'Verdict, counts and duration of this page',
+      '决定 AI 什么时候可以自己往下走': 'Controls when the AI may continue on its own',
+      '一页原理图或整个工程文件': 'One page, or a whole project file',
+      '引擎渲染的 SVG，和 EDA 显示有细微差别': 'SVG rendered by the engine; minor differences vs EDA',
+      '打开：分数达标且无硬违规，AI 直接继续画，不回来问你。关闭：每轮都要你点头。': 'On: passed and zero hard violations, the AI continues without asking. Off: it asks every round.',
+      '打开：即使达标也先停下来，等你看完预览点继续；适合终版或投板前。': 'On: even when passed, stop and wait for your approval; good before release.',
+      '硬违规必须为 0；软违规只降分。分数是趋势指标，不是精确测量。': 'Hard violations must be zero; soft ones only reduce the score. The score is a trend, not a measurement.',
+      '同一页只看最佳与最近，不看流水账': 'Best and latest per page, no raw log',
+      '条形越长越好；绿=达标': 'Longer bar is better; green = passed',
+      '有空：这里是原理图待办': 'Schematic todos appear here',
+    };
+    const tr = (lang, s) => (lang === 'en' ? (I18N[s] || s) : s);
+
     const RULE_HELP = {
       'H-COMP-OVERLAP': '器件本体互相压住，必须挪开',
       'H-WIRE-BODY': '导线穿过器件本体，必须改线',
@@ -70,20 +115,21 @@ window.__ModuleLoader__.load({
     }
 
 
-    /** 横向条形：按页最佳分，最多 8 页；宽度按分数比例 */
+    /** 竖直条形：分组最佳分，高度按满分 100 的比例 */
     function Bars({ items, threshold }) {
-      if (!items.length) return h('div', { style: cardHint }, '还没有可统计的页面。');
-      const top = items.slice(0, 8);
-      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 } },
-        top.map((it) => {
-          const v = pct(it.value);
-          return h('div', { key: it.label, style: { display: 'flex', alignItems: 'center', gap: 8 } },
-            h('span', { style: { width: 120, flex: '0 0 120px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12, opacity: 0.8 }, title: it.label }, it.label),
-            h('div', { style: { flex: 1, height: 12, borderRadius: 999, background: 'var(--dsh-border-color, rgba(127,127,127,.25))', overflow: 'hidden' } },
-              h('div', { style: { width: `${v}%`, height: '100%', background: it.value >= threshold ? '#2e7d32' : '#e08a00' } })),
-            h('span', { style: { width: 42, textAlign: 'right', fontSize: 12, fontWeight: 600 } }, it.value.toFixed(1)),
-          );
-        }));
+      if (!items.length) return h('div', { style: cardHint }, '还没有可统计的数据。');
+      const shown = items.slice(0, 12);
+      const H = 96;
+      return h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 6, height: H + 26, marginTop: 10 } },
+        shown.map((it) => h('div', { key: it.label, style: { flex: 1, minWidth: 22, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3 } },
+          h('div', { style: { fontSize: 10, fontWeight: 600, opacity: 0.9 } }, it.value.toFixed(0)),
+          h('div', {
+            title: `${it.full || it.label}：${it.value.toFixed(1)}`,
+            style: { width: '72%', height: `${Math.max(2, (pct(it.value) / 100) * H)}px`, borderRadius: '4px 4px 0 0', background: it.value >= threshold ? '#2e7d32' : '#e08a00' },
+          }),
+          h('div', { style: { fontSize: 10, opacity: 0.65, maxWidth: 56, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: it.full || it.label }, it.label),
+        )),
+      );
     }
 
     async function getState() {
@@ -164,7 +210,9 @@ window.__ModuleLoader__.load({
         }
       };
 
+      const t = (x) => tr(state?.lang, x);
       const threshold = state?.threshold ?? 95;
+      const [period, setPeriod] = React.useState('page');
       const history = state?.history || [];
       const todos = state?.todos || [];
       const pendingTodos = todos.filter((t) => !t.done);
@@ -181,6 +229,34 @@ window.__ModuleLoader__.load({
         }
         return [...map.values()].sort((a, b) => (a.severity === b.severity ? b.count - a.count : a.severity === 'hard' ? -1 : 1));
       }, [selected]);
+
+      const barItems = React.useMemo(() => {
+        const weekKey = (d) => {
+          const t0 = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+          const day = (t0.getUTCDay() + 6) % 7;
+          t0.setUTCDate(t0.getUTCDate() - day + 3);
+          const first = new Date(Date.UTC(t0.getUTCFullYear(), 0, 4));
+          const week = 1 + Math.round(((t0 - first) / 86400000 - 3 + ((first.getUTCDay() + 6) % 7)) / 7);
+          return `${t0.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+        };
+        if (period === 'page') {
+          const byPath = new Map();
+          for (const h of history) {
+            const cur = byPath.get(h.path);
+            if (!cur) byPath.set(h.path, { label: (h.file || h.path).split('/').slice(-1)[0], full: h.file || h.path, value: h.score, at: h.at });
+            else if (h.score > cur.value) { cur.value = h.score; cur.at = h.at; }
+          }
+          return [...byPath.values()].sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, 12);
+        }
+        const groups = new Map();
+        for (const h of history) {
+          const d = new Date(h.at);
+          const key = period === 'week' ? weekKey(d) : period === 'month' ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` : String(d.getFullYear());
+          const cur = groups.get(key);
+          if (!cur || h.score > cur.value) groups.set(key, { label: key.replace(/^\d{4}-/, ''), full: key, value: h.score });
+        }
+        return [...groups.values()].sort((a, b) => (a.full < b.full ? 1 : -1)).slice(0, 12);
+      }, [period, history]);
 
       const perPage = React.useMemo(() => {
         const map = new Map();
@@ -273,9 +349,14 @@ window.__ModuleLoader__.load({
             `最低 ${Math.min(...history.slice(0, 12).map((x) => x.score)).toFixed(1)} · 最高 ${Math.max(...history.slice(0, 12).map((x) => x.score)).toFixed(1)}`) : null,
           h('div', { style: { marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.18))' } },
             h('div', { style: { ...row, marginBottom: 2 } },
-              h('span', { style: { fontWeight: 600 } }, '按页最佳分'),
-              h('span', { style: cardHint }, '条形越长越好；绿=达标')),
-            h(Bars, { items: perPage.map((p) => ({ label: p.file, value: p.best })), threshold }),
+              h('span', { style: { fontWeight: 600 } }, '最佳分（柱状）'),
+              h('span', { style: cardHint }, '柱子越高越好；绿=达标'),
+              h('span', { style: { flex: 1 } }),
+              [['page', '按页'], ['week', '按周'], ['month', '按月'], ['year', '按年']].map(([k, label]) => h('button', {
+                key: k, onClick: () => setPeriod(k),
+                style: { ...btn, padding: '1px 8px', fontSize: 12, fontWeight: period === k ? 700 : 400, borderColor: period === k ? 'var(--dsh-accent-color, #247bbf)' : undefined },
+              }, t(label)))),
+            h(Bars, { items: barItems, threshold }),
           ),
         ),
 
@@ -295,10 +376,10 @@ window.__ModuleLoader__.load({
             : h('div', { style: cardHint }, '还没有跑过审核。填一页原理图路径，点“重新审核”。'),
         ),
 
-        /* ── 待办 ── */
-        h('div', { style: card },
+        /* ── 原理图待办（开关打开后才显示） ── */
+        state?.autoTodo ? h('div', { style: card },
           h('div', { style: cardHead },
-            h('span', { style: cardTitle }, '待办'),
+            h('span', { style: cardTitle }, t('原理图待办')),
             pendingTodos.length ? chip(`${pendingTodos.length} 条待修`, '#b3261e') : chip('无待办', '#2e7d32'),
             h('span', { style: cardHint }, '硬违规会自动入列；软建议可点“转待办”加入'),
             h('span', { style: { flex: 1 } }),
@@ -318,7 +399,7 @@ window.__ModuleLoader__.load({
             h('button', { style: { ...btn, padding: '1px 8px', fontSize: 12 }, onClick: () => void removeTodo(t) }, '删除'),
           )),
           toast ? h('div', { style: { ...cardHint, color: '#2e7d32', marginTop: 4 } }, toast) : null,
-        ),
+        ) : null,
 
         /* ── 审核设置 ── */
         h('div', { style: card },
@@ -333,10 +414,27 @@ window.__ModuleLoader__.load({
           h('label', { style: row },
             h('input', { type: 'checkbox', checked: !!state?.allowReview, disabled: busy, onChange: (e) => void patch({ allowReview: e.target.checked }) }),
             h('div', null,
-              h('div', { style: { fontWeight: 600 } }, '我先看图再放行'),
+              h('div', { style: { fontWeight: 600 } }, t('我先看图再放行')),
               h('div', { style: cardHint }, '打开：即使达标也先停下来，等你看完预览点继续；适合终版或投板前。'),
             ),
           ),
+          h('label', { style: { ...row, marginTop: 6 } },
+            h('input', { type: 'checkbox', checked: !!state?.autoTodo, disabled: busy, onChange: (e) => void patch({ autoTodo: e.target.checked }) }),
+            h('div', null,
+              h('div', { style: { fontWeight: 600 } }, '启用原理图待办'),
+              h('div', { style: cardHint }, t('开启后，硬违规会自动变成原理图待办')),
+            ),
+          ),
+          h('div', { style: { ...row, marginTop: 8 } },
+            h('span', { style: { fontWeight: 600 } }, 'NC 脚'),
+            h('input', {
+              type: 'text', value: state?.ncPins ?? '', disabled: busy,
+              placeholder: '如 J1.3,J1.4,J2.3,J2.4 或 J*.3',
+              style: { flex: 1, minWidth: 220, padding: '4px 8px', borderRadius: 8 },
+              onChange: (e) => void patch({ ncPins: e.target.value }),
+            }),
+          ),
+          h('div', { style: cardHint }, '列在这里的引脚视为有意悬空，不再计未连接；支持通配符。'),
         ),
 
         /* ── 审核对象 ── */
@@ -430,6 +528,11 @@ window.__ModuleLoader__.load({
 
         error ? h('div', { style: { color: '#b3261e' } }, error) : null,
         h('div', { style: { ...cardHint, textAlign: 'center', paddingBottom: 8 } }, '硬违规必须为 0；软违规只降分。分数是趋势指标，不是精确测量。'),
+        h('div', { style: { ...row, justifyContent: 'center', paddingBottom: 8 } },
+          h('span', { style: cardHint }, t('语言')),
+          h('button', { style: { ...btn, padding: '2px 10px', fontWeight: (state?.lang ?? 'zh') === 'zh' ? 700 : 400 }, onClick: () => void patch({ lang: 'zh' }) }, t('中文')),
+          h('button', { style: { ...btn, padding: '2px 10px', fontWeight: state?.lang === 'en' ? 700 : 400 }, onClick: () => void patch({ lang: 'en' }) }, t('英文')),
+        ),
       );
     }
 
@@ -450,6 +553,7 @@ window.__ModuleLoader__.load({
 
       const todos = state?.todos || [];
       const pending = todos.filter((t) => !t.done);
+      if (!state?.autoTodo) return null;
       const act = async (path, body) => {
         setBusy(true);
         try {
@@ -468,7 +572,7 @@ window.__ModuleLoader__.load({
           },
         },
           h('span', { style: { width: 7, height: 7, borderRadius: 999, background: pending.length ? '#b3261e' : '#2e7d32' } }),
-          `待办 ${pending.length}`,
+          `原理图待办 ${pending.length}`,
           h('span', { style: { opacity: 0.6 } }, open ? '收起' : '展开'),
         ),
         open ? h('div', {
@@ -477,7 +581,7 @@ window.__ModuleLoader__.load({
             padding: '8px 10px', background: 'var(--dsh-panel-bg, rgba(127,127,127,.05))', maxHeight: 260, overflow: 'auto',
           },
         },
-          pending.length === 0 ? h('div', { style: { opacity: 0.65 } }, '没有未完成待办。审核出的硬违规会自动出现在这里。') : null,
+          pending.length === 0 ? h('div', { style: { opacity: 0.65 } }, '没有未完成的原理图待办。审核出的硬违规会自动出现在这里。') : null,
           pending.map((t) => h('div', { key: t.id, style: { display: 'flex', alignItems: 'flex-start', gap: 8, padding: '5px 0', borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.16))' } },
             h('input', { type: 'checkbox', checked: false, disabled: busy, onChange: () => void act('/todo/toggle', { id: t.id, done: true }) }),
             h('div', { style: { flex: 1, minWidth: 0 } },

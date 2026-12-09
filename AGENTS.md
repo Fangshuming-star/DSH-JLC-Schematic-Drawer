@@ -12,7 +12,7 @@
    - `hard == 0` 且 `score >= threshold`：达标，可以进入下一步绘制。
    - 未达标但没有硬违规：优先修软违规里收益最大的（如 `S-PLACEMENT-GAIN`、`S-CROSS`）。
 3. **取待办 → 逐条修 → 勾销**
-   硬违规会自动进入待办。用 `jlc_schematic_todos`（`action: "list"`）取未完成项；
+   （面板开启「启用原理图待办」时）硬违规会自动进入原理图待办。用 `jlc_schematic_todos`（`action: "list"`）取未完成项；
    每修完一条，用 `action: "done"` + `id` 勾销，避免重复劳动。
 4. **再核查，直到通过**
    修改会让分数变化，必须重新 `jlc_schematic_verify`，不要拿上一轮结论当本轮结论。

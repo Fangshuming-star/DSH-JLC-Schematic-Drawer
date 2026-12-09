@@ -9,7 +9,8 @@ from typing import Any
 from .geometry import polyline_bends, polyline_segments, segments_cross
 from .easyeda import _nonpart
 from .model import Manifest
-from .rules import HARD, SOFT, Finding, RulesConfig, _on_pin, _pin_point_index, run_rules
+from .rules import (HARD, SOFT, Finding, RulesConfig, _is_nc_pin, _on_pin,
+                    _pin_point_index, run_rules)
 
 REPORT_SCHEMA = "schopt/report/1"
 
@@ -79,7 +80,11 @@ def compute_metrics(man: Manifest, cfg: RulesConfig) -> dict[str, Any]:
         "components": len(man.components),
         "graphic_components": sum(1 for c in man.components if _nonpart(c)),
         "pins": sum(len(c.pins) for c in man.components),
-        "unconnected_pins": sum(1 for c in man.components for p in c.pins if not p.connected),
+        # 与 S-PIN-FLOAT 同一口径：显式 NC 的引脚不算未连接
+        "unconnected_pins": sum(
+            1 for c in man.components for p in c.pins
+            if not p.connected and not _is_nc_pin(c.ref, p.number, cfg.nc_patterns)
+        ),
         "wires": len(man.wires),
         "segments": len(segs),
         "labels": len(man.labels),

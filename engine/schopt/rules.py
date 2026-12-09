@@ -38,6 +38,8 @@ class RulesConfig:
     page_margin: float = 10.0
     max_crossings: int = 40
     pin_float_severity: str = SOFT
+    # 有意悬空（NC）的引脚模式，如 J1.3、J*.4；命中则不计未连接
+    nc_patterns: list[str] = field(default_factory=list)
     check_off_page: bool = True
     weight: dict[str, float] = field(default_factory=lambda: {
         "S-COMP-TIGHT": 2.0,
@@ -512,11 +514,21 @@ def check_off_page(man: Manifest, cfg: RulesConfig) -> list[Finding]:
     return out
 
 
+def _is_nc_pin(ref: str, pin: str, patterns: list[str]) -> bool:
+    if not patterns:
+        return False
+    import fnmatch
+    target = f"{ref}.{pin}"
+    return any(fnmatch.fnmatchcase(target, pat.strip()) for pat in patterns if pat.strip())
+
+
 def check_pin_float(man: Manifest, cfg: RulesConfig) -> list[Finding]:
     out: list[Finding] = []
     for c in man.components:
         for p in c.pins:
             if p.connected:
+                continue
+            if _is_nc_pin(c.ref, p.number, cfg.nc_patterns):
                 continue
             out.append(Finding(
                 rule="S-PIN-FLOAT", severity=cfg.pin_float_severity,
