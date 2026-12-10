@@ -75,6 +75,7 @@ class RulesConfig:
         "S-LABEL-ONLY-PIN": 1.2,
         "S-WHITESPACE": 1.0,
         "S-MODULE-GAP": 1.0,
+        "S-WIRE-DANGLING": 2.0,
         "S-LABEL-ONLY-PAGE": 2.0,
     })
 
@@ -1081,9 +1082,51 @@ def check_module_gap(man: Manifest, cfg: RulesConfig) -> list[Finding]:
     return out
 
 
+
+def check_wire_dangling(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """悬空导线：某端点既不接引脚、也不接其它导线、也没有标签锚点。"""
+    tol = 0.6
+    label_tol = 8.0   # 网标文本锚点相对导线常有 5~7 单位偏移，按 8 计
+    pins = [p.at for c in man.components if not _nonpart(c) for p in c.pins]
+    labels = [(l.x, l.y) for l in man.labels]
+    segs = [(w, i, seg) for w in man.wires for i, seg in enumerate(polyline_segments(w.points))]
+
+    def near(pt, other):
+        return abs(pt[0] - other[0]) <= tol and abs(pt[1] - other[1]) <= tol
+
+    out: list[Finding] = []
+    for w, i, seg in segs:
+        if w.net:          # 有网名的导线是命名短桩，端点本就不接器件
+            continue
+        for end in seg:
+            if any(near(end, p) for p in pins):
+                continue
+            if any(abs(end[0] - l[0]) <= label_tol and abs(end[1] - l[1]) <= label_tol for l in labels):
+                continue
+            touched = False
+            for w2, j, seg2 in segs:
+                if w2.id == w.id and j == i:
+                    continue
+                if point_on_segment(end, seg2, tol):
+                    touched = True
+                    break
+            if touched:
+                continue
+            out.append(Finding(
+                rule="S-WIRE-DANGLING", severity=SOFT,
+                message=f"导线 {w.id} 的端点 {end} 悬空：没接引脚、没接其它导线、也没有标签",
+                elements=[_el("wire", w.id, net=w.net)],
+                geometry={"point": list(end)},
+                suggest=["把该端接到目标引脚，或拉到同名标签锚点", "确认不是画废的线，直接删掉"],
+            ))
+    return out
+
+
+
 ALL_CHECKS = ALL_CHECKS + (check_diagonal, check_wire_overlap,
                            check_label_orientation, check_label_excess,
-                           check_label_only_pin, check_whitespace, check_underdrawn, check_module_gap)
+                           check_label_only_pin, check_whitespace, check_underdrawn, check_module_gap,
+                           check_wire_dangling)
 
 
 def run_rules(man: Manifest, cfg: RulesConfig | None = None) -> list[Finding]:

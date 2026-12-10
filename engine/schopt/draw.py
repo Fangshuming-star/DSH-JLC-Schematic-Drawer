@@ -260,3 +260,60 @@ def simulate(page: str, plan: dict[str, Any], min_score: float = 94.0) -> dict[s
         "verdict_after": after["verdict"],
         "note": "离线预演，不等于 EDA 实际结果；落图后必须再 verify",
     }
+
+
+def plan_dedup(man: Manifest, limit: int = 60) -> dict[str, Any]:
+    """同网共线重复导线：整条被另一条覆盖的，计划删除重复的那条。"""
+    from .geometry import point_on_segment
+    segs = [(w, seg) for w in man.wires for seg in polyline_segments(w.points)]
+    ops: list[dict] = []
+    skipped: list[dict] = []
+    for i in range(len(segs)):
+        wa, sa = segs[i]
+        if len(ops) >= limit:
+            break
+        for j in range(i + 1, len(segs)):
+            wb, sb = segs[j]
+            if wa.id == wb.id:
+                continue
+            if not wa.net or wa.net != wb.net:
+                continue
+            a1 = point_on_segment(sa[0], sb, 1.0) and point_on_segment(sa[1], sb, 1.0)
+            b1 = point_on_segment(sb[0], sa, 1.0) and point_on_segment(sb[1], sa, 1.0)
+            if not (a1 or b1):
+                continue
+            drop = wa if b1 else wb
+            keep = wb if drop is wa else wa
+            ops.append({
+                "delete_wire": {"id": drop.id, "net": drop.net, "points": [list(p) for p in drop.points]},
+                "kept_wire": {"id": keep.id, "points": [list(p) for p in keep.points]},
+                "note": "重复段被同网另一条完全覆盖；删掉它，改完立刻 verify",
+            })
+            break
+    return {"ok": True, "action": "dedup", "ops": ops, "skipped": skipped,
+            "summary": f"可删重复导线 {len(ops)} 条"}
+
+
+def nc_candidates(page: str, cfg=None) -> dict[str, Any]:
+    """收集未连接引脚，给出 ncPins 候选（名字为 NC 的优先）。"""
+    from .cli import _manifest_from_any
+    man, _ = _manifest_from_any(page, 0, 8.0)
+    rows = []
+    for c in man.components:
+        if _nonpart(c):
+            continue
+        for p in c.pins:
+            if p.connected:
+                continue
+            rows.append({
+                "pin": f"{c.ref}.{p.number}",
+                "ref": c.ref,
+                "number": p.number,
+                "name": p.name or "",
+                "at": list(p.at),
+                "likely_nc": (p.name or "").strip().upper() in ("NC", "N/C", "DNC", "NO CONNECT"),
+            })
+    cands = [r["pin"] for r in rows if r["likely_nc"]]
+    return {"ok": True, "page": page, "unconnected": rows,
+            "nc_suggestions": cands,
+            "note": "只给候选，写不写进 ncPins 由用户决定"}

@@ -192,6 +192,17 @@ def cmd_draw(args) -> int:
         out = simulate(args.page, plan, float(getattr(args, "min_score", 94.0) or 94.0))
         print(json.dumps(out, ensure_ascii=False, indent=1))
         return 0
+    if args.action == "dedup":
+        from .draw import plan_dedup
+        if not args.page:
+            print("用法：schopt draw dedup --page 页.esch2 [--out plan.json]", file=sys.stderr)
+            return 2
+        man, _ = _manifest_from_any(args.page, 0, 8.0)
+        plan = plan_dedup(man)
+        if getattr(args, "out", None):
+            _save_json(args.out, plan)
+        print(json.dumps(plan, ensure_ascii=False, indent=1))
+        return 0 if plan["ops"] else 1
     if args.action == "merge":
         from .draw import plan_merge
         if not getattr(args, "pages", None):
@@ -325,6 +336,13 @@ def _draw_stub(args) -> int:
     return 0
 
 
+def cmd_nc(args) -> int:
+    from .draw import nc_candidates
+    out = nc_candidates(args.page)
+    print(json.dumps(out, ensure_ascii=False, indent=1))
+    return 0
+
+
 def cmd_bom(args) -> int:
     import csv
     man, _ = _manifest_from_any(args.page, 0, 8.0)
@@ -428,13 +446,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--env", action="store_true", help="同时自检 CLI 环境")
     sp.set_defaults(func=cmd_apply)
 
+    sp = sub.add_parser("nc", help="列出未连接引脚并给 ncPins 候选")
+    sp.add_argument("--page", required=True)
+    sp.set_defaults(func=cmd_nc)
+
     sp = sub.add_parser("bom", help="BOM 对账：CSV 位号 vs 页面器件，发现缺件/多件")
     sp.add_argument("--page", required=True, help="页 .esch2")
     sp.add_argument("--bom", required=True, help="BOM CSV（需含位号列）")
     sp.set_defaults(func=cmd_bom)
 
     sp = sub.add_parser("draw", help="[骨架] 绘图基元：stub / bus / relabel（详见 docs/roadmap-ace.md）")
-    sp.add_argument("action", choices=["stub", "bus", "relabel", "merge", "apply", "emit"])
+    sp.add_argument("action", choices=["stub", "bus", "relabel", "merge", "apply", "emit", "dedup"])
     sp.add_argument("--page", help="目标页 .esch2")
     sp.add_argument("--pins", help="引脚列表，如 U1.1,U2.3")
     sp.add_argument("--length", type=float, default=20.0, help="短桩长度（默认 20 单位）")
