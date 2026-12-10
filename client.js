@@ -320,6 +320,14 @@ window.__ModuleLoader__.load({
       const uiSynced = React.useRef(false);
       const history = state?.history || [];
       const todos = state?.todos || [];
+      const todoCat = (rule) => {
+        if (/^S-(LABEL|NET-LABEL)/.test(rule)) return '标签';
+        if (/^(H-WIRE|S-WIRE|S-CROSS|S-PARALLEL|S-BENDS|S-GRID|H-DIAGONAL)/.test(rule)) return '走线';
+        if (/^(S-MODULE|S-PLACEMENT|S-MISALIGNED|S-COMP|H-COMP)/.test(rule)) return '布局';
+        if (/^(S-PIN|H-OFF-PAGE)/.test(rule)) return '连通';
+        return '其他';
+      };
+      const [todoOpen, setTodoOpen] = React.useState(false);
       const currentPath = focusPath || state?.last?.path || null;
       const pendingTodos = todos.filter((t) => !t.done).sort((a, b) => {
         const cur = (x) => (x.path === currentPath ? 0 : 1);
@@ -586,10 +594,28 @@ window.__ModuleLoader__.load({
             pendingTodos.length ? chip(`${pendingTodos.length} 条待修`, '#b3261e') : chip('无待办', '#2e7d32'),
             h('span', { style: cardHint }, state?.autoTodo === 'all' ? '全自动：所有问题都在列' : '只收硬违规；软建议可点“转待办”'),
             h('span', { style: { flex: 1 } }),
+            h('button', { style: btn, onClick: () => setTodoOpen((v) => !v) }, todoOpen ? '收起' : '展开/收起'),
             h('button', { style: btn, onClick: () => void clearDone() }, '清除已完成'),
           ),
           todos.length === 0 ? h('div', { style: cardHint }, '还没有待办。跑一次审核，硬违规会自动变成待办。') : null,
-          pendingTodos.map((t) => h('div', { key: t.id, style: { display: 'flex', alignItems: 'flex-start', gap: 8, padding: '6px 0', borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.18))', opacity: t.done ? 0.5 : 1 } },
+          pendingTodos.length ? h('div', {
+            onClick: () => setTodoOpen((v) => !v),
+            style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', padding: '6px 0',
+              cursor: 'pointer', fontSize: 12, opacity: 0.85, borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.18))' },
+          },
+            h('span', { style: { fontWeight: 600 } }, todoOpen ? '收起列表' : `展开全部 ${pendingTodos.length} 条`),
+            ...[(() => {
+              const c = {};
+              for (const t of pendingTodos) c[todoCat(t.rule)] = (c[todoCat(t.rule)] || 0) + 1;
+              return ['硬违规', ...Object.keys(c)].filter((k, i, a) => a.indexOf(k) === i);
+            })()].map((k) => {
+              const n = k === '硬违规' ? pendingTodos.filter((t) => t.severity === 'hard').length
+                : pendingTodos.filter((t) => todoCat(t.rule) === k).length;
+              if (!n) return null;
+              return h('span', { key: k, style: { padding: '0 6px', borderRadius: 8, background: 'rgba(127,127,127,.16)' } }, `${k} ${n}`);
+            }),
+          ) : null,
+          (todoOpen ? pendingTodos : pendingTodos.slice(0, 5)).map((t) => h('div', { key: t.id, style: { display: 'flex', alignItems: 'flex-start', gap: 8, padding: '6px 0', borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.18))', opacity: t.done ? 0.5 : 1 } },
             h('input', { type: 'checkbox', checked: !!t.done, onChange: () => void toggleTodo(t) }),
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: row },
