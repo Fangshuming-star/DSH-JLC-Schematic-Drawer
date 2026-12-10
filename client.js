@@ -716,6 +716,15 @@ window.__ModuleLoader__.load({
               }),
             )),
             h('div', { style: { ...row, marginTop: 6 } },
+              h('span', { style: { flex: 1, fontSize: 12 } }, '跨页信号网（允许保留 1 个标签）'),
+              h('input', {
+                type: 'text', placeholder: '如 I2C_*,CAM_*,UART_*',
+                value: (state?.globalNets || []).join(','),
+                onChange: (e) => void patch({ globalNets: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) }),
+                style: { width: 200, padding: '2px 6px', borderRadius: 6 },
+              }),
+            ),
+            h('div', { style: { ...row, marginTop: 6 } },
               h('span', { style: { flex: 1, fontSize: 12 } }, '标签文字倒置检查'),
               h('input', {
                 type: 'checkbox',

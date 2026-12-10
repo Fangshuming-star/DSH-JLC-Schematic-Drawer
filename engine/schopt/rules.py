@@ -39,7 +39,9 @@ class RulesConfig:
     max_crossings: int = 40
     pin_float_severity: str = SOFT
     overlap_tolerance: float = 1.0          # 导线共线重合判定（长度）
-    label_rot_penalty_on: bool = False  # EDA 渲染会自动保持文字方向，默认关闭，避免误判       # 标签文字倒置检查
+    label_rot_penalty_on: bool = False  # EDA 渲染会自动保持文字方向，默认关闭，避免误判
+    # 跨页信号网白名单（通配符）：命中则允许保留 1 个标签，其余按本地网算 0 个
+    global_nets: list[str] = field(default_factory=list)       # 标签文字倒置检查
     # 有意悬空（NC）的引脚模式，如 J1.3、J*.4；命中则不计未连接
     nc_patterns: list[str] = field(default_factory=list)
     check_off_page: bool = True
@@ -933,10 +935,12 @@ def check_label_excess(man: Manifest, cfg: RulesConfig) -> list[Finding]:
     out: list[Finding] = []
     counts = Counter(l.net for l in man.labels if l.net)
     for net, n in counts.items():
+        import fnmatch
+        is_global = any(fnmatch.fnmatchcase(net, pat) for pat in (cfg.global_nets or []))
         pins = next((n for n in man.nets if n.name == net), None)
         pin_count = len(pins.pins) if pins else 0
         # 电源/地、或本页 ≥3 脚的干线：保留 1 个标签；纯本地网络目标 0 个
-        need = 1 if (_is_power_net(net) or pin_count >= 3) else 0
+        need = 1 if (is_global or _is_power_net(net) or pin_count >= 3) else 0
         excess = n - need
         if excess <= 0:
             continue

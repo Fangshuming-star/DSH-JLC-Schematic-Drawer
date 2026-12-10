@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.13.1
+
+- 修正 continueText：判据被改动时优先提示 gate.ok=false，不再误报“分数未达标”。
+
+## 0.13.0
+
+- D：跨页信号网白名单 `global_nets`（通配符），命中允许保留 1 个标签；面板可填。
+- B：verify 返回 `complete`（全部页在当前判据下通过）与 `summary` 一行摘要；完成只认 complete + gate.done。
+- F：`schopt verify --json` 输出单行结构化 JSON（verdict/score/hard/soft/subjects_pass/by_rule/top）。
+- A/C/E 铺垫：AGENTS 与提示词加入判据冻结、强制分片、完成信号；`docs/roadmap-ace.md` 记录实施细节。
+
 ## 0.12.0
 
 - 新增反绕过规则：`S-LABEL-ONLY-PIN`（引脚只挂标签没导线）、`S-LABEL-ONLY-PAGE`（整页导线过少）、`S-WHITESPACE`（器件间距过小）。

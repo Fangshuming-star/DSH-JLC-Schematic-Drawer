@@ -72,6 +72,17 @@ def _cfg_from_args(args) -> RulesConfig:
 
 
 def cmd_verify(args) -> int:
+    if getattr(args, "json", False):
+        man, _ = _manifest_from_any(args.input, args.page, 8.0)
+        rep = verify(man, _cfg_from_args(args), args.min_score)
+        print(json.dumps({
+            "ok": True, "verdict": rep["verdict"], "score": rep["score"],
+            "hard": rep["counts"]["hard"], "soft": rep["counts"]["soft"],
+            "subjects_pass": rep.get("subjects_pass"),
+            "by_rule": rep["counts"]["by_rule"],
+            "top": [f["rule"] for f in rep["findings"][:5]],
+        }, ensure_ascii=False))
+        return 0 if rep["verdict"] == "pass" else 1
     man, _ = _manifest_from_any(args.input, args.page, 8.0)
     cfg = _cfg_from_args(args)
     profile = load_profile(args.profile) if getattr(args, "profile", None) else None

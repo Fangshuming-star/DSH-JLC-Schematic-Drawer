@@ -39,6 +39,8 @@ const DEFAULTS = {
   ncPins: '',
   // 规则/权重自定义（空对象=用引擎默认）
   rules: {},
+  // 跨页信号网白名单（通配符），命中允许保留 1 个标签
+  globalNets: [],
   lang: 'zh',
 };
 
@@ -102,9 +104,10 @@ function runVerify(inputPath, state) {
   const args = ['-m', 'schopt', 'verify', inputPath, '-o', reportPath, '--svg', svgPath];
   const nc = String(state.ncPins || '').split(',').map((x) => x.trim()).filter(Boolean);
   const custom = (state.rules && typeof state.rules === 'object') ? state.rules : {};
-  if (nc.length || Object.keys(custom).length) {
+  const globals = Array.isArray(state.globalNets) ? state.globalNets : [];
+  if (nc.length || Object.keys(custom).length || globals.length) {
     const cfgPath = join(runs, `${id}.config.json`);
-    writeFileSync(cfgPath, JSON.stringify({ ...custom, nc_patterns: nc }), 'utf8');
+    writeFileSync(cfgPath, JSON.stringify({ ...custom, nc_patterns: nc, global_nets: globals }), 'utf8');
     args.push('--config', cfgPath);
   }
   const proc = spawnSync(pickPython(), args, {
@@ -153,10 +156,15 @@ function runVerify(inputPath, state) {
     last.passed = false;
   }
   last.mustContinue = !last.passed;
-  last.continueText = last.mustContinue
-    ? `本页未达标（score ${last.score} < ${last.threshold} 或 hard ${last.hard} > 0）。不得收工：继续修本页并用 jlc_schematic_verify 复验，直到 hard=0 且 score>=${last.threshold}。`
-    : '本页已达标。';
-  return { ok: true, last, gate };
+  last.continueText = !gate.ok
+    ? '判据被改动（gate.ok=false）：分数不予认可。停手报告，由用户决定是否重新锁定。'
+    : (last.mustContinue
+      ? `本页未达标（score ${last.score} < ${last.threshold} 或 hard ${last.hard} > 0）。不得收工：继续修本页并用 jlc_schematic_verify 复验，直到 hard=0 且 score>=${last.threshold}。`
+      : '本页已达标。');
+  const prog = progressOf(state);
+  last.complete = prog.total > 0 && prog.remaining.length === 0 && prog.passed === prog.total;
+  last.summary = `score=${last.score} hard=${last.hard} soft=${last.soft} gate=${gate.ok ? 'ok' : 'changed'} complete=${last.complete}`;
+  return { ok: true, last, gate, complete: last.complete };
 }
 
 
@@ -385,7 +393,7 @@ export function apply(ctx) {
       pruneHistory(current);
       const prog = markDone(current);
       return json(200, {
-        ok: true, todosAdded: addedTodos, gate: result.gate, progress: prog,
+        ok: true, todosAdded: addedTodos, gate: result.gate, progress: prog, complete: result.last.complete,
         reminder: prog.remaining.length
           ? { remaining: prog.remaining.map((p) => p.file), text: `仍有 ${prog.remaining.length} 页未达标（阈值 ${current.threshold}），不得收工。` }
           : null,
@@ -575,6 +583,8 @@ export function apply(ctx) {
           todosAdded: addedTodos,
           gate: result.gate,
           mustContinue: result.last.mustContinue,
+          complete: result.last.complete,
+          summary: result.last.summary,
           continueText: result.last.continueText,
           reminder: prog.remaining.length ? { remaining: prog.remaining.map((p) => p.file) } : null,
           progress: { total: prog.total, passed: prog.passed, remaining: prog.remaining.map((p) => p.file) },
