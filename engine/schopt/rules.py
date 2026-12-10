@@ -64,6 +64,9 @@ class RulesConfig:
         "S-WIRE-DUP": 1.0,
         "S-LABEL-ROT": 1.0,
         "S-NET-LABEL-EXCESS": 1.5,
+        "S-LABEL-ONLY-PIN": 1.2,
+        "S-WHITESPACE": 1.0,
+        "S-LABEL-ONLY-PAGE": 2.0,
     })
 
     def to_dict(self) -> dict[str, Any]:
@@ -950,8 +953,77 @@ def check_label_excess(man: Manifest, cfg: RulesConfig) -> list[Finding]:
     return out
 
 
+
+
+def check_label_only_pin(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """引脚上只挂了网络标签、没有导线经过：等于用标签代替实线连接。"""
+    segs = [seg for w in man.wires for seg in polyline_segments(w.points)]
+    out: list[Finding] = []
+    for c in man.components:
+        if _nonpart(c):
+            continue
+        for p in c.pins:
+            if any(point_on_segment(p.at, seg, 0.6) for seg in segs):
+                continue
+            # 引脚附近有同名标签即视为“标签代替导线”
+            near = [l for l in man.labels
+                    if l.net and abs(l.x - p.at[0]) <= 12 and abs(l.y - p.at[1]) <= 12]
+            if not near:
+                continue
+            out.append(Finding(
+                rule="S-LABEL-ONLY-PIN", severity=SOFT,
+                message=(f"{c.ref} 的 {p.number} 脚（{p.name or '—'}）只挂了标签 "
+                         f"{near[0].net}，没有导线连接"),
+                elements=[_comp_el(c), _el("label", near[0].id, net=near[0].net)],
+                suggest=["页内连接改成实线：从该脚拉一条正交导线接到同网另一脚",
+                         "标签只保留跨页/电源处，页内尽量不用"],
+            ))
+    return out
+
+
+def check_whitespace(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """留白：器件之间、器件与模块边界的间距过小。"""
+    gap_min = max(2.0, cfg.min_comp_gap * 0.35)
+    parts = [c for c in man.components if c.body and not _nonpart(c)]
+    out: list[Finding] = []
+    for i in range(len(parts)):
+        for j in range(i + 1, len(parts)):
+            a, b = parts[i], parts[j]
+            ra, rb = a.body, b.body
+            dx = max(ra.x1 - rb.x2, rb.x1 - ra.x2, 0.0)
+            dy = max(ra.y1 - rb.y2, rb.y1 - ra.y2, 0.0)
+            gap = max(dx, dy)
+            if gap >= gap_min:
+                continue
+            out.append(Finding(
+                rule="S-WHITESPACE", severity=SOFT,
+                message=f"{a.ref} 与 {b.ref} 间距仅 {gap:.1f} 单位（建议 ≥ {gap_min:.0f}）",
+                elements=[_comp_el(a), _comp_el(b)],
+                suggest=["拉开器件间距，避免引脚与标签挤在一起",
+                         "给功能岛外框留 ≥10 单位空白"],
+            ))
+    return out
+
+
+def check_underdrawn(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """导线过少：器件不少但几乎不画实线，疑似全靠标签堆连接。"""
+    parts = [c for c in man.components if not _nonpart(c)]
+    if len(parts) < 6:
+        return []
+    if len(man.wires) >= len(parts) * 0.6:
+        return []
+    return [Finding(
+        rule="S-LABEL-ONLY-PAGE", severity=SOFT,
+        message=(f"本页 {len(parts)} 个器件但只有 {len(man.wires)} 条导线，"
+                 f"疑似主要用网络标签代替实线连接"),
+        elements=[],
+        suggest=["页内网络改用正交实线连接", "每删一个标签就用导线补上连接"],
+    )]
+
+
 ALL_CHECKS = ALL_CHECKS + (check_diagonal, check_wire_overlap,
-                           check_label_orientation, check_label_excess)
+                           check_label_orientation, check_label_excess,
+                           check_label_only_pin, check_whitespace, check_underdrawn)
 
 
 def run_rules(man: Manifest, cfg: RulesConfig | None = None) -> list[Finding]:

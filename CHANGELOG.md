@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.0
+
+- 新增反绕过规则：`S-LABEL-ONLY-PIN`（引脚只挂标签没导线）、`S-LABEL-ONLY-PAGE`（整页导线过少）、`S-WHITESPACE`（器件间距过小）。
+- 科目归并：标签科目纳入 label-only-pin，布局科目纳入留白/整页导线。
+- 新增 `docs/rules-coverage.md`：逐条绘制要求 → 审核规则对照表，并如实登记三个缺口。
+
 ## 0.11.1
 
 - 标签最少数量判据修正：电源/地 + 本页 ≥3 脚干线保留 1 个，其余本地网络目标 0 个；补充 VM/VSYS/AVDD 等电源网名。
