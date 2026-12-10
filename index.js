@@ -10,7 +10,7 @@
  */
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, closeSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -76,10 +76,32 @@ function loadState() {
   }
 }
 
+function acquireStateLock() {
+  const lockPath = stateFile() + '.lock';
+  for (let i = 0; i < 50; i += 1) {
+    try {
+      closeSync(openSync(lockPath, 'wx'));
+      return () => { try { unlinkSync(lockPath); } catch (_) { /* 别人已清 */ } };
+    } catch (e) {
+      if (e.code !== 'EEXIST') return () => {};
+      try {
+        if (Date.now() - statSync(lockPath).mtimeMs > 5000) unlinkSync(lockPath);   // 陈旧锁
+      } catch (_) { /* 忽略 */ }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+  return () => {};
+}
+
 function saveState(state) {
   const file = stateFile();
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(state, null, 2), 'utf8');
+  const release = acquireStateLock();
+  try {
+    writeFileSync(file, JSON.stringify(state, null, 2), 'utf8');
+  } finally {
+    release();
+  }
 }
 
 function json(status, body) {

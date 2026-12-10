@@ -405,7 +405,35 @@ def plan_relayout(man: Manifest, page_size: str = "A4", gap: float = 20.0,
     now_w, now_h = bx2 - bx1, by2 - by1
     new_w, new_h = bbox[2] - bbox[0], bbox[3] - bbox[1]
     fits = new_w <= dw and new_h <= dh
+
+    # 位移后的引脚坐标表：供重建连线用（器件动了，旧线全作废）
+    mov = {op["move_component"]["ref"]: (op["move_component"]["dx"], op["move_component"]["dy"]) for op in ops}
+    by_id = {c.id: c for c in comps}
+    connect_plan = []
+    for net in man.nets:
+        pts = []
+        for (cid, num) in net.pins:          # net.pins 存的是 (器件 id, 脚号)
+            c = by_id.get(cid)
+            if not c:
+                continue
+            dx, dy = mov.get(c.ref, (0.0, 0.0))
+            for pin in c.pins:
+                if str(pin.number) == str(num):
+                    pts.append({"ref": c.ref, "pin": num, "at": [round(pin.at[0] + dx, 1),
+                                                               round(pin.at[1] + dy, 1)]})
+                    break
+        if len(pts) >= 2:
+            connect_plan.append({"net": net.name, "pins": pts})
+    area = sum((c.body.x2 - c.body.x1) * (c.body.y2 - c.body.y1) for c in comps)
+    density = area / (new_w * new_h) if new_w > 0 and new_h > 0 else 0.0
+    predicted = {
+        "H-CONTENT-OVERFLOW": "resolved" if fits else "still_over",
+        "S-MODULE-SPARSE": "resolved" if density >= 0.03 else "still_sparse",
+        "island_density": round(density, 3),
+        "note": "连线/标签类罚分必须重建连线后重算，本预测只覆盖布局类",
+    }
     return {
+        "connect_plan": connect_plan, "predicted": predicted,
         "ok": True, "action": "relayout", "page_size": page_size.upper(),
         "page": [dw, dh], "gap": gap, "cols": cols, "rows": rows,
         "clusters": [{"size": len(g), "refs": [c.ref for c in g]} for g in order],

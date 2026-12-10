@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.33.0
+
+- `draw relayout` 增强：新增 `connect_plan`（位移后每个网络的引脚新坐标表，供重建连线）与 `predicted`
+  （`H-CONTENT-OVERFLOW` / `S-MODULE-SPARSE` 是否消解 + 岛密度；明确声明连线/标签类罚分须重建后重算）。
+- `tools/watchdog.py` 对齐新判据：读 `gate.lock` 指纹只统计当前判据下的记录，并输出 claims 占用。
+- `saveState` 加文件锁（`state.json.lock`，5 秒陈旧锁自动清理），避免多 agent 同时 claim 互相覆盖。
+
 ## 0.32.0
 
 - 新增基元 `draw relayout --page P [--page-size A4] [--gap 20] [--cols 0] [--out plan.json]`：

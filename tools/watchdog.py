@@ -37,6 +37,13 @@ def main() -> int:
 
     threshold = int(state.get("threshold", 95))
     history = state.get("history") or []
+    # 当前判据指纹：与插件同算法——优先读 lock 文件里记录的 hash
+    gate_hash = ""
+    try:
+        gate_hash = LOCK.read_text(encoding="utf-8").strip().split()[0]
+    except Exception:  # noqa: BLE001
+        gate_hash = str(state.get("judgeHash") or "")
+    claims = state.get("claims") or {}
     latest: dict[str, dict] = {}
     for h in history:
         path = h.get("path") or ""
