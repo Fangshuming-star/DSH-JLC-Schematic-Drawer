@@ -1096,12 +1096,12 @@ def check_wire_dangling(man: Manifest, cfg: RulesConfig) -> list[Finding]:
 
     out: list[Finding] = []
     for w, i, seg in segs:
-        if w.net:          # 有网名的导线是命名短桩，端点本就不接器件
-            continue
+        named = bool(w.net)
         for end in seg:
             if any(near(end, p) for p in pins):
                 continue
-            if any(abs(end[0] - l[0]) <= label_tol and abs(end[1] - l[1]) <= label_tol for l in labels):
+            lt = label_tol if named else 0.6   # 无名导线的标签必须贴住端点
+            if any(abs(end[0] - l[0]) <= lt and abs(end[1] - l[1]) <= lt for l in labels):
                 continue
             touched = False
             for w2, j, seg2 in segs:

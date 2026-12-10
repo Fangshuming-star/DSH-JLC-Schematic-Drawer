@@ -177,10 +177,7 @@ function absorbTodos(state, last) {
   const level = state.autoTodo;
   if (level === 'off') return 0;
   const norm = (t) => String(t || '').replace(/\d+(\.\d+)?/g, '#');
-  const keyOf = (path, f) => {
-    const refs = (f.elements || []).map((e) => String(e.id || e.ref || '')).filter(Boolean).sort().join(',');
-    return `${path}|${f.rule}|${refs || norm(f.message)}`;
-  };
+  const keyOf = (path, f) => `${path}|${f.rule}|${norm(f.message)}`;
   const prev = state.todos.filter((t) => t.path === last.path);
   const doneKeys = new Set(prev.filter((t) => t.done).map((t) => t.key));
   const wanted = (last.findings || []).filter((f) => (level === 'all' ? true : f.severity === 'hard'));
@@ -259,6 +256,17 @@ function gateStatus(state) {
   const actual = gateHash(state);
   if (!lock) return { locked: false, ok: false, actual };
   return { locked: true, ok: lock.hash === actual, actual, lockedAt: lock.at, lockedHash: lock.hash };
+}
+
+function compressHistory(state) {
+  const byPath = new Map();
+  const keep = [];
+  for (const h of state.history.slice().reverse()) {
+    const n = (byPath.get(h.path) || 0) + 1;
+    byPath.set(h.path, n);
+    if (n <= 20) keep.push(h);
+  }
+  state.history = keep.reverse().slice(0, 500);
 }
 
 function pruneHistory(state) {
@@ -432,6 +440,7 @@ export function apply(ctx) {
       const addedTodos = absorbTodos(current, result.last);
       saveState(current);
       pruneHistory(current);
+      compressHistory(current);
       const prog = markDone(current);
       return json(200, {
         ok: true, todosAdded: addedTodos, gate: result.gate, progress: prog, complete: result.last.complete,
@@ -623,6 +632,7 @@ export function apply(ctx) {
         const addedTodos = absorbTodos(current, result.last);
         saveState(current);
         pruneHistory(current);
+      compressHistory(current);
         const prog = markDone(current);
         return {
           ok: true,
