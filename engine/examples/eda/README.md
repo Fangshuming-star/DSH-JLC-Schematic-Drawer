@@ -52,7 +52,7 @@ python -m schopt verify \
 ## 两个坑（都是实测踩到的）
 
 1. **必须完全访问**：`lceda-pro.exe` 启动时要写
-   `C:\Users\方丛治\Documents\LCEDA-Pro\logs\...`；沙箱只读会让它弹「文件权限不足 EPERM」。
+   `%USERPROFILE%\Documents\LCEDA-Pro\logs\...`；沙箱只读会让它弹「文件权限不足 EPERM」。
    另外客户端把 stdout 绑在控制台上，**PowerShell 捕获不到**（官方帮助也这么写），
    用重定向到文件或 bash 管道。
 2. **`--help` 不是命令**：`lceda-pro --help` 会走 GUI 路径（无输出、可能挂住）；

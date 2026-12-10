@@ -4,7 +4,7 @@
 
 ## 0. 前置
 
-- 仓库：`https://github.com/Fangshuming-star/DSH-JLC-Schematic-Drawer`
+- 仓库：`https://github.com/<你的账号>/DSH-JLC-Schematic-Drawer`
 - 本机 git：`D:/Program Files/Git/cmd/git.exe`
 - 代理：`http://127.0.0.1:7897`（直连 github 会超时）
 - **所有 git/push 命令必须在 `danger-full-access` 下执行**，否则凭据管理器创建不了 signal pipe（`Win32 error 5`），与网络无关。
@@ -37,20 +37,20 @@ HTTPS_PROXY=http://127.0.0.1:7897 GIT_TERMINAL_PROMPT=0 \
 # 建 release（tag = v<ver>）
 curl --netrc-file _tmp_netrc -X POST \
   -H "Accept: application/vnd.github+json" \
-  https://api.github.com/repos/Fangshuming-star/DSH-JLC-Schematic-Drawer/releases \
+  https://api.github.com/repos/<你的账号>/DSH-JLC-Schematic-Drawer/releases \
   -d '{"tag_name":"v0.1.0","target_commitish":"main","name":"v0.1.0","body":"见 CHANGELOG"}'
 
 # 传 tgz（拿 release id）
 curl --netrc-file _tmp_netrc -X POST --data-binary @dsh-jlc-schematic-drawer-0.1.0.tgz \
   -H "Content-Type: application/gzip" \
-  "https://uploads.github.com/repos/Fangshuming-star/DSH-JLC-Schematic-Drawer/releases/<id>/assets?name=dsh-jlc-schematic-drawer-0.1.0.tgz"
+  "https://uploads.github.com/repos/<你的账号>/DSH-JLC-Schematic-Drawer/releases/<id>/assets?name=dsh-jlc-schematic-drawer-0.1.0.tgz"
 ```
 
 代理偶发 TLS 失败：加 `--retry 4 --retry-all-errors --http1.1`。
 
 ## 4. 上插件市场
 
-1. fork `awesome-dsh-plugin`（`Fangshuming-star/awesome-dsh-plugin` 已存在）；
+1. fork `awesome-dsh-plugin`（`<你的账号>/awesome-dsh-plugin` 已存在）；
 2. 稀疏克隆：
 
    ```bash
@@ -58,8 +58,8 @@ curl --netrc-file _tmp_netrc -X POST --data-binary @dsh-jlc-schematic-drawer-0.1
    cd awesome-dsh-plugin && git sparse-checkout set data/plugins
    ```
 
-3. 放入条目 `data/plugins/Fangshuming-star__DSH-JLC-Schematic-Drawer.yml`
-   （模板见 `market/Fangshuming-star__DSH-JLC-Schematic-Drawer.yml`，`tarball:` 指向第 3 步资产）；
+3. 放入条目 `data/plugins/<你的账号>__DSH-JLC-Schematic-Drawer.yml`
+   （模板见 `market/<你的账号>__DSH-JLC-Schematic-Drawer.yml`，`tarball:` 指向第 3 步资产）；
 4. 推分支 → 建 PR：
 
    ```bash
@@ -68,7 +68,7 @@ curl --netrc-file _tmp_netrc -X POST --data-binary @dsh-jlc-schematic-drawer-0.1
    git push origin add-jlc-schematic-drawer
    curl --netrc-file _tmp_netrc -X POST -H "Accept: application/vnd.github+json" \
      https://api.github.com/repos/awesome-dsh-plugin/awesome-dsh-plugin/pulls \
-     -d '{"title":"Add dsh-jlc-schematic-drawer","head":"Fangshuming-star:add-jlc-schematic-drawer","base":"main"}'
+     -d '{"title":"Add dsh-jlc-schematic-drawer","head":"<你的账号>:add-jlc-schematic-drawer","base":"main"}'
    ```
 
 5. 后续版本：Contents API `PUT` 同文件（带 blob sha）更新版本号与 tarball，再 `PATCH /pulls/<n>` 改标题，CI 自动重跑；
