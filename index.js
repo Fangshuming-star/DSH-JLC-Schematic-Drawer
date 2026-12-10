@@ -37,6 +37,8 @@ const DEFAULTS = {
   },
   // 有意悬空的引脚模式，逗号分隔，如 J1.3,J*.4
   ncPins: '',
+  // 规则/权重自定义（空对象=用引擎默认）
+  rules: {},
   lang: 'zh',
 };
 
@@ -99,9 +101,10 @@ function runVerify(inputPath, state) {
   const started = Date.now();
   const args = ['-m', 'schopt', 'verify', inputPath, '-o', reportPath, '--svg', svgPath];
   const nc = String(state.ncPins || '').split(',').map((x) => x.trim()).filter(Boolean);
-  if (nc.length) {
+  const custom = (state.rules && typeof state.rules === 'object') ? state.rules : {};
+  if (nc.length || Object.keys(custom).length) {
     const cfgPath = join(runs, `${id}.config.json`);
-    writeFileSync(cfgPath, JSON.stringify({ nc_patterns: nc }), 'utf8');
+    writeFileSync(cfgPath, JSON.stringify({ ...custom, nc_patterns: nc }), 'utf8');
     args.push('--config', cfgPath);
   }
   const proc = spawnSync(pickPython(), args, {
@@ -131,6 +134,8 @@ function runVerify(inputPath, state) {
     hard: counts.hard ?? 0,
     soft: counts.soft ?? 0,
     byRule: counts.by_rule || {},
+    subjects: report.subjects || {},
+    subjectsPass: report.subjects_pass !== false,
     metrics: report.metrics || {},
     findings: (report.findings || []).slice(0, 30).map((f) => ({ rule: f.rule, severity: f.severity, message: f.message })),
     svgPath,

@@ -125,12 +125,45 @@ def score(findings: list[Finding], min_score: float = 75.0,
     return round(value, 1), verdict, {k: round(v, 2) for k, v in by_rule.items()}
 
 
+SUBJECTS: dict[str, set[str]] = {
+    "connectivity": {"S-PIN-FLOAT"},
+    "orthogonal": {"H-DIAGONAL"},
+    "penetration": {"H-WIRE-BODY", "H-COMP-OVERLAP", "S-COMP-TIGHT"},
+    "labels": {"S-LABEL-COMP", "S-LABEL-LABEL", "S-LABEL-HEAVY", "S-LABEL-REDUNDANT",
+               "S-LABEL-WIRE", "S-NET-LABEL-LIMIT", "S-LABEL-ROT"},
+    "routing": {"H-WIRE-OVERLAP", "S-WIRE-DUP", "S-CROSS", "S-PARALLEL",
+                "S-WIRE-CORRIDOR", "S-BENDS", "S-GRID"},
+    "layout": {"S-MODULE-SPARSE", "S-PLACEMENT-GAIN", "S-MISALIGNED"},
+}
+
+SUBJECT_LABEL = {
+    "connectivity": "连通", "orthogonal": "正交布线", "penetration": "穿体压叠",
+    "labels": "标签规范", "routing": "走线质量", "layout": "布局密度",
+}
+
+
+def compute_subjects(findings, penalty_by_rule: dict[str, float], min_subject: float = 60.0) -> dict:
+    out: dict[str, dict] = {}
+    for name, rules in SUBJECTS.items():
+        hard = sum(1 for f in findings if f.rule in rules and f.severity == HARD)
+        soft = sum(1 for f in findings if f.rule in rules and f.severity == SOFT)
+        penalty = sum(penalty_by_rule.get(r, 0.0) for r in rules)
+        score = max(0.0, round(100.0 - 25.0 * hard - 6.0 * penalty, 1))
+        out[name] = {
+            "label": SUBJECT_LABEL[name], "hard": hard, "soft": soft,
+            "penalty": round(penalty, 2), "score": score,
+            "pass": hard == 0 and score >= min_subject,
+        }
+    return out
+
+
 def verify(man: Manifest, cfg: RulesConfig | None = None,
            min_score: float = 75.0) -> dict[str, Any]:
     cfg = cfg or RulesConfig()
     findings = run_rules(man, cfg)
     metrics = compute_metrics(man, cfg)
     value, verdict, penalty_by_rule = score(findings, min_score)
+    subjects = compute_subjects(findings, penalty_by_rule)
     by_rule = Counter(f.rule for f in findings)
     hard = [f for f in findings if f.severity == HARD]
     soft = [f for f in findings if f.severity == SOFT]
@@ -152,6 +185,8 @@ def verify(man: Manifest, cfg: RulesConfig | None = None,
                  "declared": man.meta.get("page_declared"),
                  "conflict": bool(man.meta.get("page_conflict"))},
         "verdict": verdict,
+        "subjects": subjects,
+        "subjects_pass": all(v["pass"] for v in subjects.values()),
         "score": value,
         "min_score": min_score,
         "counts": {
@@ -167,6 +202,9 @@ def verify(man: Manifest, cfg: RulesConfig | None = None,
         "limits": limits,
         "config": cfg.to_dict(),
     }
+    if not report["subjects_pass"] and report["verdict"] == "pass":
+        report["verdict"] = "fail"
+        report["subjects_note"] = "存在未达标科目（分科目未通过），总分达标也不判通过"
     report["fingerprint"] = _fingerprint(report)
     return report
 

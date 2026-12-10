@@ -267,6 +267,23 @@ window.__ModuleLoader__.load({
 
       const saveUi = (patchUi) => void patch({ ui: patchUi });
 
+      // 预览区滚轮只缩放，不滚动整个面板
+      React.useEffect(() => {
+        const el = previewRef.current;
+        if (!el) return undefined;
+        const onWheel = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setZoom((z) => {
+            const next = Math.min(8, Math.max(0.3, z * (e.deltaY < 0 ? 1.15 : 0.87)));
+            saveUi({ zoom: next });
+            return next;
+          });
+        };
+        el.addEventListener('wheel', onWheel, { passive: false });
+        return () => el.removeEventListener('wheel', onWheel);
+      }, [selected && selected.id]);
+
       const patch = async (body) => {
         setBusy(true);
         try {
@@ -299,6 +316,7 @@ window.__ModuleLoader__.load({
       const [zoom, setZoom] = React.useState(1);
       const [pan, setPan] = React.useState({ x: 0, y: 0 });
       const dragRef = React.useRef(null);
+      const previewRef = React.useRef(null);
       const uiSynced = React.useRef(false);
       const history = state?.history || [];
       const todos = state?.todos || [];
@@ -628,9 +646,76 @@ window.__ModuleLoader__.load({
           h('div', { style: cardHint }, '列在这里的引脚视为有意悬空，不再计未连接；支持通配符。'),
         ),
 
+        /* ── 分科目 ── */
+        selected && selected.subjects && Object.keys(selected.subjects).length
+          ? h('div', { style: card },
+            h('div', { style: cardHead },
+              h('span', { style: cardTitle }, '分科目'),
+              h('span', { style: cardHint }, selected.subjectsPass ? '全部科目通过' : '有科目未通过：总分达标也不判通过')),
+            ...Object.entries(selected.subjects).map(([k, v]) => h('div', {
+              key: k, style: { display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0' },
+            },
+              chip(v.pass ? '过' : '未过', v.pass ? '#2e7d32' : '#b3261e'),
+              h('span', { style: { flex: 1 } }, v.label),
+              h('span', { style: { opacity: 0.7, fontSize: 12 } }, `硬 ${v.hard} · 软 ${v.soft}`),
+              h('span', { style: { fontWeight: 600 } }, String(v.score)),
+            )),
+          )
+          : null,
+
         /* ── 审核对象 ── */
         h('div', { style: card },
           h('div', { style: cardHead }, h('span', { style: cardTitle }, '审核对象'), h('span', { style: cardHint }, '一页原理图或整个工程文件')),
+          h('details', { style: { margin: '6px 0' } },
+            h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, '规则与权重（高级，默认即可）'),
+            h('div', { style: cardHint }, '留空 = 引擎默认；改动会写进 state.rules，并随每次审核传给引擎。'),
+            ...[
+              ['net_label_limit', '信号网标签上限', 2],
+              ['power_label_limit', '电源网标签上限', 6],
+              ['overlap_tolerance', '导线重合容差', 1],
+              ['wire_body_tolerance', '穿体容差', 0.5],
+            ].map(([key, label, def]) => h('div', { key, style: { ...row, marginTop: 4 } },
+              h('span', { style: { flex: 1, fontSize: 12 } }, label),
+              h('input', {
+                type: 'number', step: '0.5', placeholder: String(def),
+                value: (state?.rules && state.rules[key] !== undefined) ? state.rules[key] : '',
+                onChange: (e) => {
+                  const v = e.target.value === '' ? undefined : Number(e.target.value);
+                  const next = { ...(state?.rules || {}) };
+                  if (v === undefined) delete next[key]; else next[key] = v;
+                  void patch({ rules: next });
+                },
+                style: { width: 72, padding: '2px 6px', borderRadius: 6 },
+              }),
+            )),
+            h('div', { style: { ...row, marginTop: 6 } },
+              h('span', { style: { flex: 1, fontSize: 12 } }, '标签文字倒置检查'),
+              h('input', {
+                type: 'checkbox',
+                checked: state?.rules?.label_rot_penalty_on !== false,
+                onChange: (e) => void patch({ rules: { ...(state?.rules || {}), label_rot_penalty_on: e.target.checked } }),
+              }),
+            ),
+            ...[['S-LABEL-COMP', '标签压件', 1.5], ['S-LABEL-LABEL', '标签互压', 1.5],
+              ['S-NET-LABEL-LIMIT', '同网标签超限', 1.5], ['S-MODULE-SPARSE', '模块过散', 0.5]]
+              .map(([rule, label, def]) => h('div', { key: rule, style: { ...row, marginTop: 4 } },
+                h('span', { style: { flex: 1, fontSize: 12 } }, `权重·${label}`),
+                h('input', {
+                  type: 'number', step: '0.5', placeholder: String(def),
+                  value: state?.rules?.weight?.[rule] ?? '',
+                  onChange: (e) => {
+                    const w = { ...((state?.rules || {}).weight || {}) };
+                    if (e.target.value === '') delete w[rule]; else w[rule] = Number(e.target.value);
+                    void patch({ rules: { ...(state?.rules || {}), weight: w } });
+                  },
+                  style: { width: 72, padding: '2px 6px', borderRadius: 6 },
+                }),
+              )),
+            h('button', {
+              style: { ...btn, marginTop: 8 },
+              onClick: () => void patch({ rules: {} }),
+            }, '恢复默认'),
+          ),
           h('div', { style: { ...row, gap: 8 } },
             h('input', {
               type: 'text', value: path, placeholder: 'E:/…/sch/页名/P1.esch2',
@@ -665,12 +750,8 @@ window.__ModuleLoader__.load({
           h('div', { style: cardHead }, h('span', { style: cardTitle }, '图纸预览'), h('span', { style: cardHint }, '引擎渲染的 SVG，和 EDA 显示有细微差别')),
           selected?.svgPath
             ? h('div', {
-              style: { position: 'relative', background: '#fff', borderRadius: 8, height: 420, overflow: 'hidden', cursor: 'grab', touchAction: 'none' },
-              onWheel: (e) => {
-                const z = Math.min(8, Math.max(0.3, zoom * (e.deltaY < 0 ? 1.15 : 0.87)));
-                setZoom(z);
-                saveUi({ zoom: z });
-              },
+              ref: previewRef,
+              style: { position: 'relative', background: '#fff', borderRadius: 8, height: 420, overflow: 'hidden', cursor: 'grab', touchAction: 'none', overscrollBehavior: 'contain' },
               onMouseDown: (e) => { dragRef.current = { x: e.clientX - pan.x, y: e.clientY - pan.y }; },
               onMouseMove: (e) => {
                 if (!dragRef.current) return;

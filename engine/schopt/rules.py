@@ -38,6 +38,10 @@ class RulesConfig:
     page_margin: float = 10.0
     max_crossings: int = 40
     pin_float_severity: str = SOFT
+    overlap_tolerance: float = 1.0          # 导线共线重合判定（长度）
+    label_rot_penalty_on: bool = False  # EDA 渲染会自动保持文字方向，默认关闭，避免误判       # 标签文字倒置检查
+    net_label_limit: int = 2                # 信号网每网标签上限
+    power_label_limit: int = 6              # 电源/地网每网标签上限
     # 有意悬空（NC）的引脚模式，如 J1.3、J*.4；命中则不计未连接
     nc_patterns: list[str] = field(default_factory=list)
     check_off_page: bool = True
@@ -57,6 +61,11 @@ class RulesConfig:
         "S-LABEL-REDUNDANT": 1.0,
         "S-PLACEMENT-GAIN": 0.5,
         "S-MODULE-SPARSE": 0.5,
+        "H-DIAGONAL": 0.0,
+        "H-WIRE-OVERLAP": 0.0,
+        "S-WIRE-DUP": 1.0,
+        "S-LABEL-ROT": 1.0,
+        "S-NET-LABEL-LIMIT": 1.5,
     })
 
     def to_dict(self) -> dict[str, Any]:
@@ -69,7 +78,16 @@ class RulesConfig:
         d = d or {}
         known = {f for f in cls.__dataclass_fields__ if f != "weight"}
         kw = {k: v for k, v in d.items() if k in known}
-        return cls(**kw)
+        cfg = cls(**kw)
+        w = d.get("weight")
+        if isinstance(w, dict):
+            for k, v in w.items():
+                if k in cfg.weight:
+                    try:
+                        cfg.weight[k] = float(v)
+                    except (TypeError, ValueError):
+                        pass
+        return cfg
 
 
 @dataclass
@@ -208,11 +226,8 @@ def check_wire_body(man: Manifest, cfg: RulesConfig, owners: dict[str, set[str]]
     out: list[Finding] = []
     bodies = [(c, c.body) for c in man.components if c.body and not _nonpart(c)]
     for w in man.wires:
-        skip = owners.get(w.id, set())
         for seg_i, seg in enumerate(polyline_segments(w.points)):
             for c, r in bodies:
-                if c.id in skip:
-                    continue
                 pen = segment_rect_penetration(seg, r, tol=0.5)
                 if pen <= cfg.wire_body_tolerance:
                     continue
@@ -819,6 +834,114 @@ ALL_CHECKS = (
     check_placement_gain,
     check_module_sparse,
 )
+
+
+
+
+_POWER_NET = ("GND", "AGND", "DGND", "VCC", "VDD", "VBAT", "VBUS", "VIN", "VOUT",
+              "3V3", "5V", "1V8", "2V5", "3V3A", "3V3D")
+
+
+def _is_power_net(name: str) -> bool:
+    up = (name or "").upper()
+    return up.startswith(("+", "-")) or any(k in up for k in _POWER_NET)
+
+
+def check_diagonal(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """斜线：布线只允许水平/垂直。"""
+    out: list[Finding] = []
+    for w in man.wires:
+        for i, seg in enumerate(polyline_segments(w.points)):
+            (x1, y1), (x2, y2) = seg
+            if abs(x1 - x2) > 0.6 and abs(y1 - y2) > 0.6:
+                out.append(Finding(
+                    rule="H-DIAGONAL", severity=HARD,
+                    message=f"导线 {w.id} 第 {i + 1} 段是斜线 {seg}，只允许水平或垂直",
+                    elements=[_el("wire", w.id, net=w.net)],
+                    geometry={"segment": _box(Rect.from_points(seg))},
+                    suggest=["改成两段正交折线（先横后竖或先竖后横）",
+                             "或把该端改为网络标签，避免斜向连线"],
+                ))
+    return out
+
+
+def _collinear_overlap(a, b, tol: float) -> float:
+    import math as _m
+    (x1, y1), (x2, y2) = a
+    (x3, y3), (x4, y4) = b
+    if abs(y1 - y2) <= 0.6 and abs(y3 - y4) <= 0.6 and abs(y1 - y3) <= 0.6:
+        lo = max(min(x1, x2), min(x3, x4))
+        hi = min(max(x1, x2), max(x3, x4))
+        return max(0.0, hi - lo)
+    if abs(x1 - x2) <= 0.6 and abs(x3 - x4) <= 0.6 and abs(x1 - x3) <= 0.6:
+        lo = max(min(y1, y2), min(y3, y4))
+        hi = min(max(y1, y2), max(y3, y4))
+        return max(0.0, hi - lo)
+    return 0.0
+
+
+def check_wire_overlap(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """导线共线重合：不同网 = 硬违规（等于并网），同网 = 重复走线。"""
+    segs = [(w, i, seg) for w in man.wires for i, seg in enumerate(polyline_segments(w.points))]
+    out: list[Finding] = []
+    for a in range(len(segs)):
+        wa, ia, sa = segs[a]
+        for b in range(a + 1, len(segs)):
+            wb, ib, sb = segs[b]
+            if wa.id == wb.id:
+                continue
+            ov = _collinear_overlap(sa, sb, cfg.overlap_tolerance)
+            if ov <= cfg.overlap_tolerance:
+                continue
+            same = bool(wa.net) and wa.net == wb.net
+            rule = "S-WIRE-DUP" if same else "H-WIRE-OVERLAP"
+            out.append(Finding(
+                rule=rule, severity=SOFT if same else HARD,
+                message=(f"导线 {wa.id} 第 {ia + 1} 段与 {wb.id} 第 {ib + 1} 段共线重合 {ov:.1f} 单位"
+                         + ("（同一网络，重复走线）" if same else "（不同网络，可能短路）")),
+                elements=[_el("wire", wa.id, net=wa.net), _el("wire", wb.id, net=wb.net)],
+                geometry={"segment": _box(Rect.from_points(sa))},
+                suggest=["删掉重复段，只保留一条", "不同网重合必须断开并重排路径"],
+            ))
+    return out
+
+
+def check_label_orientation(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """标签文字倒置：按 EDA 渲染习惯，180°（以及带镜像的写法）会出现倒字。"""
+    if not cfg.label_rot_penalty_on:
+        return []
+    out: list[Finding] = []
+    for l in man.labels:
+        rot = int(round(l.rotation)) % 360
+        if rot not in (180, 270):
+            continue
+        out.append(Finding(
+            rule="S-LABEL-ROT", severity=SOFT,
+            message=f"网络标签 {l.net or l.id} 的旋转 {rot}° 会让文字倒置或反向",
+            elements=[_el("label", l.id, net=l.net)],
+            suggest=["把标签旋转改回 0°（右）或 90°（上）", "确需左侧放置时用 0° + 短桩，不要用 180°"],
+        ))
+    return out
+
+
+def check_net_label_limit(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """同网标签过多：信号网 >2、电源/地网 >6 逐个计。"""
+    out: list[Finding] = []
+    counts = Counter(l.net for l in man.labels if l.net)
+    for net, n in counts.items():
+        limit = cfg.power_label_limit if _is_power_net(net) else cfg.net_label_limit
+        if n <= limit:
+            continue
+        out.append(Finding(
+            rule="S-NET-LABEL-LIMIT", severity=SOFT,
+            message=f"网络 {net} 有 {n} 个标签（上限 {limit}），应改用导线或总线单标",
+            elements=[_el("net", net)],
+            suggest=[f"{net} 用一条母线 + 1 个标签", "页内连接改为实线，标签只留跨页/电源处"],
+        ))
+    return out
+
+ALL_CHECKS = ALL_CHECKS + (check_diagonal, check_wire_overlap,
+                           check_label_orientation, check_net_label_limit)
 
 
 def run_rules(man: Manifest, cfg: RulesConfig | None = None) -> list[Finding]:
