@@ -270,7 +270,7 @@ window.__ModuleLoader__.load({
       // 预览区滚轮只缩放，不滚动整个面板
       React.useEffect(() => {
         const el = previewRef.current;
-        if (!el) return undefined;
+        if (!el || typeof window === 'undefined') return undefined;
         const onWheel = (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -419,7 +419,10 @@ window.__ModuleLoader__.load({
               ? chip('判据未锁定', '#8a6d00')
               : (state.gate.ok ? chip('判据已锁定', '#2e7d32') : chip('判据被改动', '#b3261e')),
             state?.progress
-              ? chip(`页达标 ${state.progress.passed}/${state.progress.total}`, state.progress.remaining.length ? '#8a6d00' : '#2e7d32')
+              ? chip(
+                `页达标 ${state.progress.passed}/${state.progress.total}`
+                  + (state.progress.stale ? `（${state.progress.stale} 页需重测）` : ''),
+                state.progress.remaining.length || state.progress.stale ? '#8a6d00' : '#2e7d32')
               : null,
             h('div', { style: { flex: 1 } }),
             h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 } },

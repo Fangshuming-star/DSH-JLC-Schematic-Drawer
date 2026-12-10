@@ -135,6 +135,7 @@ function runVerify(inputPath, state) {
     soft: counts.soft ?? 0,
     byRule: counts.by_rule || {},
     subjects: report.subjects || {},
+    gateHash: gateHash(state),
     subjectsPass: report.subjects_pass !== false,
     metrics: report.metrics || {},
     findings: (report.findings || []).slice(0, 30).map((f) => ({ rule: f.rule, severity: f.severity, message: f.message })),
@@ -262,8 +263,12 @@ function pruneHistory(state) {
 }
 
 function progressOf(state) {
+  const currentHash = gateHash(state);
   const byPath = new Map();
   for (const h of state.history) {
+    if (h.gateHash && h.gateHash !== currentHash) continue;   // 旧判据下的记录不计入
+    if (!h.gateHash) continue;                                 // 无指纹=升级前记录，必须重测
+
     const cur = byPath.get(h.path);
     if (!cur || new Date(h.at) > new Date(cur.at)) byPath.set(h.path, h);
   }
@@ -272,7 +277,15 @@ function progressOf(state) {
     threshold: h.threshold, passed: h.hard === 0 && h.score >= state.threshold, at: h.at,
   }));
   const passed = pages.filter((p) => p.passed).length;
-  return { total: pages.length, passed, remaining: pages.filter((p) => !p.passed), pages };
+  const stalePaths = new Set(state.history
+    .filter((h) => !h.gateHash || h.gateHash !== currentHash)
+    .map((h) => h.path));
+  return {
+    total: pages.length, passed,
+    stale: stalePaths.size,
+    remaining: pages.filter((p) => !p.passed),
+    pages,
+  };
 }
 
 function markDone(state) {
@@ -293,7 +306,7 @@ function historyEntry(last) {
     id: last.id, at: last.at, path: last.path, file: last.file,
     verdict: last.verdict, score: last.score, hard: last.hard, soft: last.soft,
     byRule: last.byRule, passed: last.passed, threshold: last.threshold,
-    durationMs: last.durationMs,
+    durationMs: last.durationMs, gateHash: last.gateHash,
   };
 }
 
