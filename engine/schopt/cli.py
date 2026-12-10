@@ -192,6 +192,17 @@ def cmd_draw(args) -> int:
         out = simulate(args.page, plan, float(getattr(args, "min_score", 94.0) or 94.0))
         print(json.dumps(out, ensure_ascii=False, indent=1))
         return 0
+    if args.action == "dangling":
+        from .draw import plan_dangling
+        if not args.page:
+            print("用法：schopt draw dangling --page 页.esch2 [--out plan.json]", file=sys.stderr)
+            return 2
+        man, _ = _manifest_from_any(args.page, 0, 8.0)
+        plan = plan_dangling(man)
+        if getattr(args, "out", None):
+            _save_json(args.out, plan)
+        print(json.dumps(plan, ensure_ascii=False, indent=1))
+        return 0 if not plan["wires"] else 1
     if args.action == "relayout":
         from .draw import plan_relayout
         if not args.page:
@@ -488,7 +499,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_bom)
 
     sp = sub.add_parser("draw", help="[骨架] 绘图基元：stub / bus / relabel（详见 docs/roadmap-ace.md）")
-    sp.add_argument("action", choices=["stub", "bus", "relabel", "merge", "apply", "emit", "dedup", "relayout"])
+    sp.add_argument("action", choices=["stub", "bus", "relabel", "merge", "apply", "emit", "dedup", "relayout", "dangling"])
     sp.add_argument("--page", help="目标页 .esch2")
     sp.add_argument("--pins", help="引脚列表，如 U1.1,U2.3")
     sp.add_argument("--length", type=float, default=20.0, help="短桩长度（默认 20 单位）")

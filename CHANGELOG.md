@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.36.0
+
+- 新增基元 `draw dangling --page P [--out plan.json]`：只按整条线的**首尾端点**判悬空，
+  两端都悬空且无网名 → 直接产出 `delete_wire` 计划（可配合 `draw emit` 的 `wire.remove` 落图）。
+  实测 SCH12 列出 12 条悬空导线。
+- 修 `S-PART-LABEL-ONLY` 假阴性：改用几何判「有没有真导线」（`pin.connected` 在挂标签时也为真），
+  不再依赖模型标志。
+- 测试 105 → **110 条**（新增 `tests/test_dangling_plan.py` 5 条）。
+- 已知缺口仍保留：legacy 规划器会产生 `H-WIRE-PIN-ROW`（已在 test_planner 登记）。
+
 ## 0.35.0（判据加严，旧分全部作废）
 
 - **科目覆盖补齐**：6 个科目现在覆盖**全部规则**（新增 `tests/test_hard_overlaps.py::SubjectCoverageTest`

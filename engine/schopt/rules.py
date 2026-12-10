@@ -1248,7 +1248,18 @@ def check_part_label_only(man: Manifest, cfg: RulesConfig) -> list[Finding]:
     for c in man.components:
         if _nonpart(c) or len(c.pins) < 2:
             continue
-        if any(p.connected for p in c.pins):
+        physically_wired = False
+        for p in c.pins:
+            for w in man.wires:
+                for seg in polyline_segments(w.points):
+                    if point_on_segment(p.at, seg, 0.6):
+                        physically_wired = True
+                        break
+                if physically_wired:
+                    break
+            if physically_wired:
+                break
+        if physically_wired:
             continue
         covered = sum(1 for p in c.pins
                       if any(abs(p.at[0] - lx) <= 8.0 and abs(p.at[1] - ly) <= 8.0 for lx, ly in labels))

@@ -445,3 +445,45 @@ def plan_relayout(man: Manifest, page_size: str = "A4", gap: float = 20.0,
         "ops": ops,
         "note": "移动器件后必须重连导线与标签：先落位移，再按新引脚坐标重建该页连线，最后 verify。",
     }
+
+
+def plan_dangling(man: Manifest) -> dict[str, Any]:
+    """列出悬空导线（只看整条线的首尾端点），两端都悬空且无网名的可整条删除。"""
+    from .geometry import point_on_segment, polyline_segments
+    pins = [p.at for c in man.components if not _nonpart(c) for p in c.pins]
+    labels = [(l.x, l.y, l.kind) for l in man.labels]
+    others = [(w.id, seg) for w in man.wires for seg in polyline_segments(w.points)]
+
+    def covered(pt, own_id):
+        for p in pins:
+            if abs(pt[0] - p[0]) <= 0.6 and abs(pt[1] - p[1]) <= 0.6:
+                return True
+        for lx, ly, kind in labels:
+            tol = 0.6 if kind == "wire_name" else 8.0
+            if abs(pt[0] - lx) <= tol and abs(pt[1] - ly) <= tol:
+                return True
+        for wid, seg in others:
+            if wid == own_id:
+                continue
+            if point_on_segment(pt, seg, 0.6):
+                return True
+        return False
+
+    report = []
+    ops = []
+    for w in man.wires:
+        if not w.points:
+            continue
+        ends = [w.points[0], w.points[-1]]
+        bad = [list(e) for e in ends if not covered(e, w.id)]
+        if not bad:
+            continue
+        removable = len(bad) >= 2 and not (w.net or "")
+        report.append({"wire": w.id, "net": w.net or "", "dangling": bad,
+                       "points": [list(p) for p in w.points], "removable": bool(removable)})
+        if removable:
+            ops.append({"delete_wire": {"id": w.id, "net": w.net or "",
+                                        "points": [list(p) for p in w.points]},
+                        "note": "两端都悬空且无网名，可整条删除"})
+    return {"ok": True, "action": "dangling", "wires": report, "ops": ops,
+            "summary": f"悬空导线 {len(report)} 条，其中可整条删除 {len(ops)} 条"}
