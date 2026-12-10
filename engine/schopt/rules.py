@@ -836,8 +836,8 @@ ALL_CHECKS = (
 
 
 
-_POWER_NET = ("GND", "AGND", "DGND", "VCC", "VDD", "VBAT", "VBUS", "VIN", "VOUT",
-              "3V3", "5V", "1V8", "2V5", "3V3A", "3V3D")
+_POWER_NET = ("GND", "AGND", "DGND", "VCC", "VDD", "VBAT", "VBUS", "VIN", "VOUT", "VM", "VSYS",
+              "VPH", "AVDD", "DVDD", "VDDIO", "3V3", "5V", "1V8", "2V5", "3V3A", "3V3D")
 
 
 def _is_power_net(name: str) -> bool:
@@ -930,7 +930,10 @@ def check_label_excess(man: Manifest, cfg: RulesConfig) -> list[Finding]:
     out: list[Finding] = []
     counts = Counter(l.net for l in man.labels if l.net)
     for net, n in counts.items():
-        need = 1 if _is_power_net(net) else 0
+        pins = next((n for n in man.nets if n.name == net), None)
+        pin_count = len(pins.pins) if pins else 0
+        # 电源/地、或本页 ≥3 脚的干线：保留 1 个标签；纯本地网络目标 0 个
+        need = 1 if (_is_power_net(net) or pin_count >= 3) else 0
         excess = n - need
         if excess <= 0:
             continue
