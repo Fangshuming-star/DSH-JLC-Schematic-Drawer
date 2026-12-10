@@ -44,6 +44,10 @@ const DEFAULTS = {
   // 判据版本历史（最近 5 次锁定）
   judgeHistory: [],
   lang: 'zh',
+  // 页级占用：{ 规范化路径: { owner, at } }，多代理写同一工程前先 claim
+  claims: {},
+  // 占用超时（分钟）：超过后自动失效，别人可重新 claim
+  claimTtlMin: 30,
 };
 
 function workDir() {
@@ -64,9 +68,11 @@ function loadState() {
       ui: { ...DEFAULTS.ui, ...(raw.ui || {}) },
       history: Array.isArray(raw.history) ? raw.history : [],
       todos: Array.isArray(raw.todos) ? raw.todos : [],
+      claims: raw.claims && typeof raw.claims === 'object' && !Array.isArray(raw.claims) ? raw.claims : {},
+      claimTtlMin: Number(raw.claimTtlMin) > 0 ? Number(raw.claimTtlMin) : DEFAULTS.claimTtlMin,
     };
   } catch {
-    return { ...DEFAULTS, last: null, history: [], todos: [] };
+    return { ...DEFAULTS, claims: {}, last: null, history: [], todos: [] };
   }
 }
 
@@ -332,14 +338,196 @@ function progressOf(state) {
     threshold: h.threshold, passed: h.hard === 0 && h.score >= state.threshold, at: h.at,
   }));
   const passed = pages.filter((p) => p.passed).length;
+  // 只有「没有按当前判据重测过」的页才算 stale；旧判据记录本身不阻塞已重测的页。
+  const currentPaths = new Set(pages.map((p) => p.path));
   const stalePaths = new Set(state.history
     .filter((h) => !h.gateHash || h.gateHash !== currentHash)
-    .map((h) => h.path));
+    .map((h) => h.path)
+    .filter((p) => !currentPaths.has(p)));
   return {
     total: pages.length, passed,
     stale: stalePaths.size,
+    stalePaths: [...stalePaths],
     remaining: pages.filter((p) => !p.passed),
     pages,
+  };
+}
+
+/* ── 多代理：页级占用 + 机械门（next / board） ───────────────────────── */
+
+/** 路径规范化：占用键统一小写 + 正斜杠，同一页不会因分隔符不同被重复占用。 */
+function normPath(p) {
+  return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+/** 占用超时（毫秒）：state.claimTtlMin（默认 30 分钟），环境变量 JLC_SCH_CLAIM_TTL_MIN 可覆盖。 */
+function claimTtlMs(state) {
+  const env = Number(process.env.JLC_SCH_CLAIM_TTL_MIN);
+  const min = env > 0 ? env : (Number(state?.claimTtlMin) > 0 ? Number(state.claimTtlMin) : 30);
+  return min * 60000;
+}
+
+/** 当前仍有效的占用；过期项自动跳过（只读，不写盘）。 */
+function activeClaims(state, now = Date.now()) {
+  const ttl = claimTtlMs(state);
+  const claims = state?.claims && typeof state.claims === 'object' ? state.claims : {};
+  const out = [];
+  for (const [key, value] of Object.entries(claims)) {
+    if (!value || typeof value !== 'object' || !value.owner) continue;
+    const at = Date.parse(value.at || '');
+    if (!Number.isFinite(at) || now - at > ttl) continue;
+    out.push({
+      path: key, owner: String(value.owner), at: value.at,
+      ageSec: Math.max(0, Math.round((now - at) / 1000)), ttlSec: Math.round(ttl / 1000),
+    });
+  }
+  return out.sort((a, b) => b.ageSec - a.ageSec);
+}
+
+/** 就地把过期占用删掉；返回是否发生变化。 */
+function pruneClaims(state, now = Date.now()) {
+  const ttl = claimTtlMs(state);
+  const claims = state?.claims && typeof state.claims === 'object' ? state.claims : {};
+  let changed = false;
+  for (const [key, value] of Object.entries(claims)) {
+    const at = Date.parse(value?.at || '');
+    if (!value || !value.owner || !Number.isFinite(at) || now - at > ttl) {
+      delete claims[key];
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/** 占用视图：把规范化键映射回 history 里的原始路径，面板/看板据此显示文件。 */
+function claimView(state) {
+  const byKey = new Map(progressOf(state).pages.map((p) => [normPath(p.path), p]));
+  const items = activeClaims(state).map((c) => {
+    const page = byKey.get(c.path);
+    return { ...c, pagePath: page?.path || c.path, file: page?.file || c.path.split('/').slice(-2).join('/') };
+  });
+  const holders = [...new Set(items.map((c) => c.owner))];
+  return { count: items.length, holders, items };
+}
+
+/** 抢占一页：同 owner 刷新时间；被他人占用则 ok=false + holder。 */
+function claimPage(state, rawPath, owner) {
+  const display = String(rawPath || '').trim();
+  const who = String(owner || '').trim();
+  if (!display) return { ok: false, error: 'path 必填（该页的绝对路径）' };
+  if (!who) return { ok: false, error: 'owner 必填（占用者，例如 worker-3 / agent 名）' };
+  const key = normPath(display);
+  if (!key) return { ok: false, error: 'path 不合法' };
+  const now = Date.now();
+  pruneClaims(state, now);
+  if (!state.claims || typeof state.claims !== 'object') state.claims = {};
+  const cur = state.claims[key];
+  const ttlSec = Math.round(claimTtlMs(state) / 1000);
+  if (cur && cur.owner !== who) {
+    return {
+      ok: false, path: display, holder: String(cur.owner), holderAt: cur.at, ttlSec,
+      reason: `该页已被 ${cur.owner} 占用（${cur.at}）。不要写这一页：换一页，或等对方 jlc_schematic_release。`,
+    };
+  }
+  state.claims[key] = { owner: who, at: new Date(now).toISOString() };
+  return { ok: true, path: display, owner: who, at: state.claims[key].at, refreshed: Boolean(cur), ttlSec };
+}
+
+/** 释放一页：带 owner 时不能替别人释放；不带 owner 视为 captain 清理。 */
+function releasePage(state, rawPath, owner) {
+  const display = String(rawPath || '').trim();
+  if (!display) return { ok: false, error: 'path 必填' };
+  const key = normPath(display);
+  const now = Date.now();
+  pruneClaims(state, now);
+  const cur = state.claims ? state.claims[key] : undefined;
+  const who = String(owner || '').trim();
+  if (!cur) return { ok: true, path: display, released: false, reason: '该页未被占用（或占用已超时失效）' };
+  if (who && cur.owner !== who) {
+    return { ok: false, path: display, holder: String(cur.owner), reason: `占用者是 ${cur.owner}，不是 ${who}；不能替别人释放。` };
+  }
+  delete state.claims[key];
+  return { ok: true, path: display, released: true, holder: String(cur.owner), at: cur.at };
+}
+
+/**
+ * 机械门：回答「现在该做哪一页、能不能结束回合」。
+ * done 只有在「有页、全部达标、无旧判据记录」时才为 true；判据被改动则 done=false 且必须停手报告。
+ */
+function nextOf(state, filterPath, owner) {
+  const prog = progressOf(state);
+  const gate = gateStatus(state);
+  const judgeVersion = String(gate.lockedHash || '').slice(0, 8) || null;
+  const scope = String(filterPath || '').trim();
+  const norm = scope ? normPath(scope) : '';
+  const inScope = (p) => !norm || normPath(p.path) === norm || normPath(p.path).startsWith(`${norm}/`);
+  const scoped = prog.pages.filter(inScope);
+  const stalePaths = (prog.stalePaths || []).filter((p) => inScope({ path: p }));
+  const remaining = scoped
+    .filter((p) => !p.passed)
+    .sort((a, b) => (Number(b.hard) || 0) - (Number(a.hard) || 0) || (Number(a.score) || 0) - (Number(b.score) || 0))
+    .map((p) => ({ path: p.path, file: p.file, score: p.score, hard: p.hard }));
+
+  const who = String(owner || '').trim();
+  const holders = new Map(activeClaims(state).map((c) => [c.path, c.owner]));
+  const holderOf = (p) => holders.get(normPath(p.path)) || null;
+  let pickable = remaining;
+  let blocked = [];
+  if (who) {
+    pickable = remaining.filter((p) => { const o = holderOf(p); return !o || o === who; });
+    blocked = remaining
+      .filter((p) => { const o = holderOf(p); return o && o !== who; })
+      .map((p) => ({ ...p, holder: holderOf(p) }));
+  }
+  const next = pickable[0] || null;
+  const total = scoped.length;
+  const passed = scoped.filter((p) => p.passed).length;
+  const thr = state.threshold;
+  let done = total > 0 && remaining.length === 0 && stalePaths.length === 0;
+  let mustContinue = !done;
+  let reason;
+  if (gate.locked && !gate.ok) {
+    done = false;
+    mustContinue = false;
+    reason = '判据被改动（gate.ok=false）：分数不予认可。停手报告，由用户决定是否重新锁定；不要自行重锁。';
+  } else if (stalePaths.length) {
+    const tail = remaining.length
+      ? `；另有 ${remaining.length} 页未达标（${remaining.slice(0, 5).map((p) => p.file).join('、')}）`
+      : '';
+    reason = `有 ${stalePaths.length} 页是旧判据下的记录（旧分不算数）：${stalePaths.slice(0, 8).join('、')}${tail}。不得结束回合：按当前判据重新 verify 并继续修。`;
+  } else if (!total) {
+    reason = `${scope ? `路径 ${scope} 下` : '整份工程'}还没有当前判据下的核查记录。不得结束回合：先对每一页调用 jlc_schematic_verify（hard=0 且 score>=${thr}），再重新调用本工具。`;
+  } else if (remaining.length && !next) {
+    reason = `未达标的 ${remaining.length} 页全部被其他成员占用（${blocked.map((p) => `${p.file}→${p.holder}`).join('；')}）。不得结束回合：等占用释放，或由 captain 释放/重新分配。`;
+  } else if (remaining.length) {
+    reason = `仍有 ${remaining.length} 页未达标（阈值 ${thr}）：${remaining.slice(0, 8).map((p) => `${p.file} score=${p.score} hard=${p.hard}`).join('；')}。不得结束回合：继续修这些页并用 jlc_schematic_verify 复验，直到全部达标。`;
+  } else {
+    reason = `全部 ${total} 页达标（阈值 ${thr}、hard=0、无旧判据记录），可以结束回合。${gate.locked ? '' : '注意：判据尚未锁定。'}`;
+  }
+  return {
+    done, mustContinue, reason, scope: scope || null, owner: who || null,
+    threshold: thr, total, passed, remaining, blocked,
+    nextPage: next?.path || null, nextPageFile: next?.file || null,
+    stale: stalePaths.length, stalePaths, judgeVersion, locked: gate.locked, gateOk: gate.ok,
+  };
+}
+
+/** 进度看板：所有页、占用与判据版本的同一份真相，供 captain 与成员共享。 */
+function boardOf(state) {
+  const prog = progressOf(state);
+  const gate = gateStatus(state);
+  const claims = claimView(state);
+  const nxt = nextOf(state);
+  const pages = prog.pages.map((p) => ({
+    file: p.file, path: p.path, score: p.score, hard: p.hard, passed: p.passed,
+    judgedAt: p.at, threshold: p.threshold,
+    owner: claims.items.find((c) => c.path === normPath(p.path))?.owner || null,
+  })).sort((a, b) => (a.passed === b.passed ? (Number(a.score) || 0) - (Number(b.score) || 0) : a.passed ? 1 : -1));
+  return {
+    pages, done: nxt.done, remaining: nxt.remaining, remainingCount: nxt.remaining.length,
+    judgeVersion: nxt.judgeVersion, locked: gate.locked, gateOk: gate.ok,
+    threshold: state.threshold, total: prog.total, passed: prog.passed, stale: prog.stale,
+    claims: claims.items, claimsCount: claims.count, holders: claims.holders,
   };
 }
 
@@ -347,7 +535,7 @@ function markDone(state) {
   const prog = progressOf(state);
   const file = join(workDir(), 'gate.done');
   try {
-    if (prog.total > 0 && prog.remaining.length === 0) {
+    if (prog.total > 0 && prog.remaining.length === 0 && (prog.stale || 0) === 0) {
       writeFileSync(file, JSON.stringify({ at: new Date().toISOString(), threshold: state.threshold, pages: prog.total }, null, 2), 'utf8');
     } else if (existsSync(file)) {
       unlinkSync(file);
@@ -374,6 +562,7 @@ export function apply(ctx) {
 
     add(`${ROUTE}/state`, ['GET'], async () => {
       const current = loadState();
+      const claims = claimView(current);
       return json(200, {
         threshold: current.threshold,
         autoProceed: current.autoProceed,
@@ -386,6 +575,8 @@ export function apply(ctx) {
         gate: gateStatus(current),
         judgeVersion: String(gateStatus(current).lockedHash || '').slice(0, 8) || null,
         judgeHistory: current.judgeHistory || [],
+        claims: claims.items,
+        claimsSummary: { count: claims.count, holders: claims.holders },
         progress: progressOf(current),
         reminder: (() => {
           const prog = progressOf(current);
@@ -421,7 +612,12 @@ export function apply(ctx) {
       if (typeof body.ncPins === 'string') next.ncPins = body.ncPins.slice(0, 500);
       if (body.lang === 'zh' || body.lang === 'en') next.lang = body.lang;
       saveState(next);
-      return json(200, { ok: true, ...next });
+      const claims = claimView(next);
+      return json(200, {
+        ok: true, ...next,
+        claims: claims.items,
+        claimsSummary: { count: claims.count, holders: claims.holders },
+      });
     }, 'jlc-sch: config route');
 
     add(`${ROUTE}/verify`, ['POST'], async (request) => {
@@ -442,14 +638,62 @@ export function apply(ctx) {
       pruneHistory(current);
       compressHistory(current);
       const prog = markDone(current);
+      const claims = claimView(current);
+      const mine = claims.items.find((c) => c.path === normPath(body.path)) || null;
+      const warnings = [];
+      if (mine && body.owner && mine.owner !== String(body.owner)) {
+        warnings.push(`该页当前登记占用者为 ${mine.owner}，与调用者 ${body.owner} 不一致（verify 只读，不阻塞；但写图前应先 claim）。`);
+      }
       return json(200, {
         ok: true, todosAdded: addedTodos, gate: result.gate, progress: prog, complete: result.last.complete,
+        claim: mine,
+        warnings,
+        next: nextOf(current, '', body.owner),
         reminder: prog.remaining.length
           ? { remaining: prog.remaining.map((p) => p.file), text: `仍有 ${prog.remaining.length} 页未达标（阈值 ${current.threshold}），不得收工。` }
           : null,
         ...current, previewUrl: `${ROUTE}/preview.svg?id=${result.last.id}`,
       });
     }, 'jlc-sch: verify route');
+
+    add(`${ROUTE}/next`, ['GET'], async (request) => {
+      const current = loadState();
+      const params = new URL(request.url).searchParams;
+      return json(200, { ok: true, ...nextOf(current, params.get('path') || '', params.get('owner') || '') });
+    }, 'jlc-sch: next route');
+
+    add(`${ROUTE}/board`, ['GET'], async () => {
+      const current = loadState();
+      return json(200, { ok: true, ...boardOf(current) });
+    }, 'jlc-sch: board route');
+
+    add(`${ROUTE}/claim`, ['POST'], async (request) => {
+      let body = {};
+      try {
+        body = JSON.parse(await request.text());
+      } catch {
+        return json(400, { ok: false, error: 'body 必须是 JSON' });
+      }
+      const current = loadState();
+      const result = claimPage(current, body.path, body.owner);
+      saveState(current);
+      const claims = claimView(current);
+      return json(200, { ...result, claims: claims.items, claimsCount: claims.count, holders: claims.holders });
+    }, 'jlc-sch: claim route');
+
+    add(`${ROUTE}/release`, ['POST'], async (request) => {
+      let body = {};
+      try {
+        body = JSON.parse(await request.text());
+      } catch {
+        return json(400, { ok: false, error: 'body 必须是 JSON' });
+      }
+      const current = loadState();
+      const result = releasePage(current, body.path, body.owner);
+      saveState(current);
+      const claims = claimView(current);
+      return json(200, { ...result, claims: claims.items, claimsCount: claims.count, holders: claims.holders });
+    }, 'jlc-sch: release route');
 
     add(`${ROUTE}/preview.svg`, ['GET'], async (request) => {
       const current = loadState();
@@ -617,6 +861,7 @@ export function apply(ctx) {
         type: 'object',
         properties: {
           path: { type: 'string', description: 'Absolute path of the schematic file to audit.' },
+          owner: { type: 'string', description: 'Optional caller identity (worker / agent name). If this page is claimed by another owner, the result carries a warning (the audit itself is read-only and never blocked).' },
         },
         required: ['path'],
         additionalProperties: false,
@@ -634,6 +879,12 @@ export function apply(ctx) {
         pruneHistory(current);
       compressHistory(current);
         const prog = markDone(current);
+        const claims = claimView(current);
+        const mine = claims.items.find((c) => c.path === normPath(args.path)) || null;
+        const warnings = [];
+        if (mine && args.owner && mine.owner !== String(args.owner)) {
+          warnings.push(`该页当前登记占用者为 ${mine.owner}，与调用者 ${args.owner} 不一致（verify 只读，不阻塞；但写图前应先 claim）。`);
+        }
         return {
           ok: true,
           todosAdded: addedTodos,
@@ -642,6 +893,9 @@ export function apply(ctx) {
           complete: result.last.complete,
           summary: result.last.summary,
           continueText: result.last.continueText,
+          claim: mine,
+          warnings,
+          next: nextOf(current, '', args.owner),
           reminder: prog.remaining.length ? { remaining: prog.remaining.map((p) => p.file) } : null,
           progress: { total: prog.total, passed: prog.passed, remaining: prog.remaining.map((p) => p.file) },
           verdict: result.last.verdict,
@@ -697,7 +951,92 @@ export function apply(ctx) {
       },
     };
 
-    for (const tool of [verifyTool, todoTool]) {
+    // 机械门：每轮开头先调它；done=false 就不许结束回合
+    const nextTool = {
+      name: 'jlc_schematic_next',
+      description:
+        'MECHANICAL CONTINUATION GATE. Call this FIRST in every working turn, and again before you try to end a turn. ' +
+        'It reads the shared progress state and answers whether any page is still below the pass bar. ' +
+        'When done=false you MUST NOT end the turn: fix nextPage (or another failing page) and re-run jlc_schematic_verify. ' +
+        'done=true only when every page is hard=0 and score>=threshold under the current locked judge, with no page judged under an older judge. ' +
+        'Optional path scopes one page or project directory; optional owner (your worker name) keeps pages claimed by other workers out of nextPage.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Optional page path or project directory to scope the answer.' },
+          owner: { type: 'string', description: 'Optional caller identity; failing pages claimed by other owners are reported as blocked, not as nextPage.' },
+        },
+        additionalProperties: false,
+      },
+      output: { schema: { type: 'object' }, render: jsonOutput },
+      execute: async (args = {}) => nextOf(loadState(), args.path, args.owner),
+    };
+
+    // 同一份真相：页表 + 占用 + 判据版本，供 captain 与成员共享
+    const boardTool = {
+      name: 'jlc_schematic_board',
+      description:
+        'Shared progress board for multi-agent schematic drawing: every page with score/hard/passed/judgedAt, the remaining list, judge version, lock state and current page claims. ' +
+        'Use it before claiming work and whenever the captain needs one source of truth. Read-only.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      output: { schema: { type: 'object' }, render: jsonOutput },
+      execute: async () => boardOf(loadState()),
+    };
+
+    // 页级占用：写图前必须先 claim，写完 release
+    const claimTool = {
+      name: 'jlc_schematic_claim',
+      description:
+        'Claim one schematic page before writing it (page-level lease stored in the plugin state). ' +
+        'Returns ok=true with owner/at/ttlSec, or ok=false with holder when another owner already holds the page. ' +
+        'Repeating as the same owner refreshes the lease; a lease expires automatically after claimTtlMin (default 30 minutes). ' +
+        'Multi-agent rule: claim before any write, never write a page held by someone else, release when done.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Absolute path of the page to claim.' },
+          owner: { type: 'string', description: 'Your worker / agent name (unique inside the team).' },
+        },
+        required: ['path', 'owner'],
+        additionalProperties: false,
+      },
+      output: { schema: { type: 'object' }, render: jsonOutput },
+      execute: async (args = {}) => {
+        const current = loadState();
+        const result = claimPage(current, args.path, args.owner);
+        saveState(current);
+        const claims = claimView(current);
+        return { ...result, claims: claims.items, claimsCount: claims.count };
+      },
+    };
+
+    // 释放占用：带 owner 时不能替别人释放；不带 owner 视为 captain 清理
+    const releaseTool = {
+      name: 'jlc_schematic_release',
+      description:
+        'Release a page claim after you finished writing and verifying it. ' +
+        'Pass owner to prove the claim is yours; without owner the claim is force-released (captain cleanup). ' +
+        'Releasing an expired or nonexistent claim returns ok=true with released=false.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Absolute path of the page to release.' },
+          owner: { type: 'string', description: 'Optional: only release the claim when this owner holds it.' },
+        },
+        required: ['path'],
+        additionalProperties: false,
+      },
+      output: { schema: { type: 'object' }, render: jsonOutput },
+      execute: async (args = {}) => {
+        const current = loadState();
+        const result = releasePage(current, args.path, args.owner);
+        saveState(current);
+        const claims = claimView(current);
+        return { ...result, claims: claims.items, claimsCount: claims.count };
+      },
+    };
+
+    for (const tool of [verifyTool, todoTool, nextTool, boardTool, claimTool, releaseTool]) {
       try {
         ctx.effect(() => ctx.tools.register(tool), `jlc-sch: ${tool.name}`);
       } catch (error) {

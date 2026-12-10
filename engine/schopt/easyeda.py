@@ -183,6 +183,120 @@ def probe(path: str | Path) -> dict[str, Any]:
     }
 
 
+# ---------------------------------------------------------------- 工程绑定（board↔sheet）
+
+def find_project_index(path: str | Path) -> Path | None:
+    """从页文件 / 工程目录向上找 `.eprj3` 项目索引（工程树的权威来源）。"""
+    p = Path(path)
+    if not p.exists():
+        return None
+    base = p if p.is_dir() else p.parent
+    for d in (base, *base.parents):
+        cands = sorted(x for x in d.glob("*.eprj3") if x.is_file())
+        if not cands:
+            continue
+        same_name = [c for c in cands if c.stem == d.name]
+        return same_name[0] if same_name else cands[0]
+    return None
+
+
+def read_project_index(path: str | Path) -> dict[str, Any]:
+    """读 `.eprj3`（目录形式工程的 JSON 索引）。"""
+    return json.loads(read_text(Path(path)))
+
+
+def project_binding(index: dict, page_uuid: str, page_title: str = "") -> dict[str, Any]:
+    """判断页挂在哪个 board 下。缺失的字段一律留空，`bound=None` 表示无工程上下文。
+
+    权威链路（RevE 实测确认）：
+      SCH_PAGE uuid == profile.sheets[].uuid
+      -> sheets[].schematic_uuid -> profile.schematics[].board -> profile.boards[]
+    页面 uuid 对不上时退回按页标题匹配 sheet 标题（老工程/复制页）。
+    """
+    profile = index.get("profile") or {}
+    sheets = profile.get("sheets") or {}
+    schematics = profile.get("schematics") or {}
+    boards = profile.get("boards") or {}
+    sheet = sheets.get(page_uuid) if page_uuid else None
+    matched_by_title = False
+    if not sheet and page_title:
+        sheet = next((s for s in sheets.values()
+                      if str(s.get("title") or "") == page_title), None)
+        matched_by_title = sheet is not None
+    if not sheet:
+        return {
+            "bound": False if sheets else None,
+            "board_uuid": "", "board_name": "",
+            "schematic_uuid": "", "schematic_name": "", "sheet_uuid": "",
+            "binding_reason": "no_sheet_index" if not sheets else "page_not_indexed",
+        }
+    sch_uuid = str(sheet.get("schematic_uuid") or "")
+    sch = schematics.get(sch_uuid) or {}
+    board_uuid = str(sch.get("board") or "")
+    board = boards.get(board_uuid) or {}
+    if not board_uuid:
+        reason = "schematic_unbound"
+    elif board_uuid not in boards:
+        reason = "board_missing"
+    else:
+        reason = "bound"
+    if matched_by_title:
+        reason += "+matched_by_title"
+    return {
+        "bound": bool(board_uuid and board_uuid in boards),
+        "board_uuid": board_uuid,
+        "board_name": str(board.get("title") or ""),
+        "schematic_uuid": sch_uuid,
+        "schematic_name": str(sch.get("name") or ""),
+        "sheet_uuid": str(sheet.get("uuid") or page_uuid),
+        "binding_reason": reason,
+    }
+
+
+def _sch_dir_name(source_path: str | Path | None) -> str:
+    """页文件所在 `sch/<原理图名>/` 的目录名；不是目录形式工程时返回空。"""
+    if not source_path:
+        return ""
+    p = Path(source_path)
+    try:
+        parts = p.resolve().parts
+    except OSError:
+        return ""
+    if "sch" not in parts:
+        return ""
+    i = len(parts) - 1 - parts[::-1].index("sch")
+    if i + 2 != len(parts) - 1:
+        return ""
+    return parts[i + 1]
+
+
+def _project_meta(page: Doc, page_title: str, source: dict | None) -> dict[str, Any]:
+    """manifest.meta 的工程绑定字段；没有 `.eprj3` 时字段留空、bound=None。"""
+    meta: dict[str, Any] = {
+        "project_id": "", "project_name": "", "project_index": "",
+        "board_name": "", "board_uuid": "", "bound": None,
+        "schematic_uuid": "", "schematic_name": "", "sheet_uuid": "",
+        "binding_reason": "", "sch_dir": "", "sch_dir_match": None,
+    }
+    src = str((source or {}).get("path") or "")
+    index_path = find_project_index(src) if src else None
+    if index_path is None:
+        return meta
+    try:
+        index = read_project_index(index_path)
+    except (OSError, ValueError):
+        return meta
+    binding = project_binding(index, page.uuid, page_title)
+    meta.update(binding)
+    meta["project_id"] = index_path.parent.name
+    meta["project_name"] = str(index.get("name") or "")
+    meta["project_index"] = str(index_path)
+    meta["sch_dir"] = _sch_dir_name(src)
+    if meta["sch_dir"] and meta["schematic_name"]:
+        meta["sch_dir_match"] = meta["sch_dir"] == meta["schematic_name"]
+    return meta
+
+
 # ---------------------------------------------------------------- 连通性
 
 class UnionFind:
@@ -401,16 +515,21 @@ def build_manifest(docs: list[Doc], page_index: int = 0,
     grid_vals += [c.x for c in components] + [c.y for c in components]
     grid = infer_grid(grid_vals)
 
+    page_title = _page_title(page)
+    meta: dict[str, Any] = {
+        "page_declared": declared, "page_conflict": page_conflict,
+        "page_title": page_title, "doc_uuid": page.uuid,
+        "documents": dict(Counter(d.doc_type for d in docs)),
+        "missing_symbol": missing_symbol,
+    }
+    # 工程树绑定：project_id / board_name / bound（没有 .eprj3 时留空、bound=None）
+    meta.update(_project_meta(page, page_title, source))
+
     manifest = Manifest(
         page=page_rect, components=components, wires=wires, labels=labels,
         nets=nets, modules=[], unit_mils=10.0, grid=grid,
         source=source or {"kind": "easyeda", "path": "", "page_index": page_index},
-        meta={
-            "page_declared": declared, "page_conflict": page_conflict,
-            "page_title": _page_title(page), "doc_uuid": page.uuid,
-            "documents": dict(Counter(d.doc_type for d in docs)),
-            "missing_symbol": missing_symbol,
-        },
+        meta=meta,
     )
     _group_modules(manifest)
     stats = _stats(manifest, cfg)

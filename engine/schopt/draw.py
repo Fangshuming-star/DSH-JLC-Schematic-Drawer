@@ -79,6 +79,25 @@ def plan_relabel(man: Manifest, keep_per_net: int = 1, limit: int = 40) -> dict[
             on_pin = any(abs(p.at[0] - src[0]) <= 1.5 and abs(p.at[1] - src[1]) <= 1.5 for _, p in pins)
             on_wire = any(w.net == net and any(point_on_segment(src, seg, 0.6) for seg in polyline_segments(w.points))
                           for w in man.wires)
+            # 锚点与目标若已在同一条同网导线上，删标补线只是重复走线，跳过
+            same_wire = False
+            for w in man.wires:
+                if w.net != net:
+                    continue
+                segs_w = list(polyline_segments(w.points))
+                on_src = any(point_on_segment(src, seg, 0.6) for seg in segs_w)
+                if not on_src:
+                    continue
+                for t in targets:
+                    if any(point_on_segment(t, seg, 0.6) for seg in segs_w):
+                        same_wire = True
+                        break
+                if same_wire:
+                    break
+            if same_wire:
+                skipped.append({"net": net, "label": l.id, "at": src,
+                                "reason": "锚点与目标已同线，补线属重复"})
+                continue
             if not (on_pin or on_wire):
                 skipped.append({"net": net, "label": l.id, "at": src,
                                 "reason": "标签锚点不在同网导线或引脚上，删掉会断网"})
@@ -107,7 +126,7 @@ def plan_relabel(man: Manifest, keep_per_net: int = 1, limit: int = 40) -> dict[
                 "net": net,
                 "delete_label": {"id": l.id, "at": src},
                 "wire": [list(p) for p in pts],
-                "connect_to": list(t),
+                "connect_to": list(t),"wire_named": False,
                 "note": "先画 wire，再删该标签；改完立刻 verify 确认无新增悬空/穿体",
             })
             existing.extend([(a, b) for a, b in zip(pts, pts[1:])])

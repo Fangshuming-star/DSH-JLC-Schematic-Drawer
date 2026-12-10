@@ -274,7 +274,7 @@ def _draw_emit(args) -> int:
         "  for (const op of OPS) {",
         "    for (const pts of segs(op)) {",
         "      if (!pts || pts.length < 2) continue;",
-        "      const r = await lceda.sch_SourcePrimitiveWire.add({ ...H, net: op.net || '', points: pts });",
+        "      const r = await lceda.sch_SourcePrimitiveWire.add({ ...H, net: op.wire_named ? (op.net || '') : '', points: pts });",
         "      if (r && r.ok) out.wires += 1; else out.errors.push({ op, api: 'wire.add', r });",
         "    }",
         "    for (const d of [].concat(op.delete_labels || [], op.delete_label ? [op.delete_label] : [])) {",
@@ -344,27 +344,25 @@ def cmd_nc(args) -> int:
 
 
 def cmd_bom(args) -> int:
-    import csv
+    from .bom import BomError, read_bom, reconcile
     man, _ = _manifest_from_any(args.page, 0, 8.0)
     page_refs = {c.ref for c in man.components if c.ref and not c.ref.startswith("Symbol_")}
-    rows = list(csv.DictReader(Path(args.bom).read_text(encoding="utf-8-sig").splitlines()))
-    key = next((k for k in (rows[0].keys() if rows else []) if k.strip().upper() in
-                ("位号", "REF", "REFS", "REFERENCE", "DESIGNATOR")), None)
-    if not key:
-        print(json.dumps({"ok": False, "error": "BOM 里找不到位号列（位号/REF/Reference）"}, ensure_ascii=False))
+    try:
+        table = read_bom(args.bom)
+    except BomError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         return 2
-    bom_refs = set()
-    for r in rows:
-        for part in str(r.get(key) or "").replace("，", ",").split(","):
-            part = part.strip()
-            if part:
-                bom_refs.add(part)
-    missing = sorted(bom_refs - page_refs)   # BOM 有、页面没有
-    extra = sorted(page_refs - bom_refs)     # 页面有、BOM 没有
+    out = reconcile(table, page_refs)
+    missing, extra = out["missing_on_page"], out["extra_on_page"]
     print(json.dumps({
         "ok": True, "page": args.page, "bom": args.bom,
-        "page_count": len(page_refs), "bom_count": len(bom_refs),
+        "format": table.fmt, "sheet": table.sheet,
+        "ref_column": table.column, "ref_header": table.header,
+        "ref_column_explicit": table.explicit_header,
+        "coordinate_filtered": table.coordinate_filtered,
+        "page_count": len(page_refs), "bom_count": len(table.refs),
         "missing_on_page": missing, "extra_on_page": extra,
+        "uncertain_columns": out["uncertain_columns"],
         "verdict": "match" if not missing and not extra else "mismatch",
     }, ensure_ascii=False, indent=1))
     return 0 if not missing and not extra else 1
@@ -450,9 +448,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--page", required=True)
     sp.set_defaults(func=cmd_nc)
 
-    sp = sub.add_parser("bom", help="BOM 对账：CSV 位号 vs 页面器件，发现缺件/多件")
+    sp = sub.add_parser("bom", help="BOM 对账：CSV/XLSX 位号 vs 页面器件，发现缺件/多件")
     sp.add_argument("--page", required=True, help="页 .esch2")
-    sp.add_argument("--bom", required=True, help="BOM CSV（需含位号列）")
+    sp.add_argument("--bom", required=True,
+                    help="BOM .xlsx/.xlsm/.csv/.tsv（位号列自动探测，表头只作加分）")
     sp.set_defaults(func=cmd_bom)
 
     sp = sub.add_parser("draw", help="[骨架] 绘图基元：stub / bus / relabel（详见 docs/roadmap-ace.md）")

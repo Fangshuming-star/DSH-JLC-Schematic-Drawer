@@ -490,6 +490,25 @@ window.__ModuleLoader__.load({
             h('span', { style: { opacity: 0.3 } }, '·'),
             h('a', { href: `${ROUTE}/export.md`, download: true, style: { opacity: 0.75 } }, '导出 Markdown'),
           ),
+          (() => {
+            const claims = Array.isArray(state?.claims) ? state.claims : [];
+            const holders = [...new Set(claims.map((c) => String(c.owner || '').trim()).filter(Boolean))];
+            return h('div', { style: { ...row, gap: 8, marginTop: 8, fontSize: 12 } },
+              h('span', { style: { fontWeight: 600 } }, '并行占用'),
+              claims.length
+                ? h('span', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+                  chip(`${claims.length} 页被占用`, '#8a5a00'),
+                  h('span', { style: cardHint }, `占用者：${holders.join('、') || '未知'}`),
+                  h('span', {
+                    style: { opacity: 0.75, cursor: 'help' },
+                    title: claims.map((c) => `${c.file || c.pagePath || c.path} → ${c.owner}（${c.ageSec ?? 0}s）`).join(' | '),
+                  }, '明细'),
+                )
+                : h('span', { style: cardHint }, '0 页被占用（多代理画图时，写前先 claim）'),
+              h('span', { style: { flex: 1 } }),
+              h('span', { style: cardHint }, `判据 ${state?.judgeVersion ? `v${state.judgeVersion}` : '未锁定'}`),
+            );
+          })(),
         ),
 
         /* ── 分数趋势 ── */

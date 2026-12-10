@@ -51,6 +51,9 @@ class RulesConfig:
     # 有意悬空（NC）的引脚模式，如 J1.3、J*.4；命中则不计未连接
     nc_patterns: list[str] = field(default_factory=list)
     check_off_page: bool = True
+    # 页未绑定任何 board：默认关闭。RevE 实测 17/17 页未绑定，自由图是常态，
+    # 强行报警只会制造噪声；需要时在 config 里设 check_page_unbound=true 开启。
+    check_page_unbound: bool = False
     weight: dict[str, float] = field(default_factory=lambda: {
         "S-COMP-TIGHT": 2.0,
         "S-WIRE-CORRIDOR": 1.0,
@@ -76,7 +79,9 @@ class RulesConfig:
         "S-WHITESPACE": 1.0,
         "S-MODULE-GAP": 1.0,
         "S-WIRE-DANGLING": 2.0,
+        "S-NET-ORPHAN": 2.0,
         "S-LABEL-ONLY-PAGE": 2.0,
+        "S-PAGE-UNBOUND": 1.0,
     })
 
     def to_dict(self) -> dict[str, Any]:
@@ -1123,10 +1128,103 @@ def check_wire_dangling(man: Manifest, cfg: RulesConfig) -> list[Finding]:
 
 
 
+
+def check_page_overflow(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """内容超出声明图框：page_conflict 时 H-OFF-PAGE 被跳过，这里单独判硬。"""
+    dec = man.meta.get("page_declared")
+    if not dec:
+        return []
+    sizes = {"A4": (1169.0, 826.0), "A3": (1654.0, 1169.0), "A2": (2339.0, 1654.0),
+             "A5": (826.0, 584.0)}
+    if isinstance(dec, str) and dec.upper() in sizes:
+        dw, dh = sizes[dec.upper()]
+    else:
+        try:
+            dw, dh = float(dec[0]), float(dec[1])
+        except Exception:
+            return []
+    xs, ys = [], []
+    for c in man.components:
+        if c.body:
+            xs += [c.body.x1, c.body.x2]; ys += [c.body.y1, c.body.y2]
+    for l in man.labels:
+        xs.append(l.x); ys.append(l.y)
+    for w in man.wires:
+        for x, y in w.points:
+            xs.append(x); ys.append(y)
+    if not xs:
+        return []
+    over_w = max(xs) - min(xs) - dw
+    over_h = max(ys) - min(ys) - dh
+    if over_w <= dw * 0.02 and over_h <= dh * 0.02:
+        return []
+    return [Finding(
+        rule="H-CONTENT-OVERFLOW", severity=HARD,
+        message=(f"内容尺寸 {max(xs)-min(xs):.0f}x{max(ys)-min(ys):.0f} 超出声明图框 "
+                 f"{dw:.0f}x{dh:.0f}（宽超 {max(0,over_w):.0f}，高超 {max(0,over_h):.0f}）"),
+        elements=[],
+        geometry={
+            "content": [round(max(xs) - min(xs), 2), round(max(ys) - min(ys), 2)],
+            "declared": [dw, dh],
+            "over": [round(max(0.0, over_w), 2), round(max(0.0, over_h), 2)],
+            "tolerance": [round(dw * 0.02, 2), round(dh * 0.02, 2)],
+        },
+        suggest=["压回原图框：按网重排、缩小间距", "或换更大的图框并同步声明尺寸"],
+    )]
+
+
+def check_page_unbound(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """页未绑定任何 board（软规则，默认关闭）：原理图游离在工程树之外。
+
+    绑定关系来自 `.eprj3` 的 profile 索引；meta.bound 为 None 表示没有工程上下文，
+    此时不报（不能把「不知道」当成「未绑定」）。
+    """
+    if not cfg.check_page_unbound:
+        return []
+    bound = man.meta.get("bound")
+    if bound is None or bound:      # 未知工程上下文 / 已绑定，都不报
+        return []
+    title = man.meta.get("page_title") or man.meta.get("doc_uuid") or "(未命名页)"
+    reason = man.meta.get("binding_reason") or "unbound"
+    return [Finding(
+        rule="S-PAGE-UNBOUND", severity=SOFT,
+        message=f"图页「{title}」未绑定任何 board（{reason}），游离在工程树之外",
+        elements=[_el("page", str(man.meta.get("doc_uuid") or ""),
+                      project=man.meta.get("project_id") or "",
+                      schematic=man.meta.get("schematic_uuid") or "")],
+        geometry={"project_index": man.meta.get("project_index") or "",
+                  "binding_reason": reason},
+        suggest=["在嘉立创EDA里把该原理图挂到目标 board 下再导出",
+                 "若是有意创建的自由图，可在 config 里保持 check_page_unbound=false"],
+        penalty=cfg.weight.get("S-PAGE-UNBOUND", 1.0),
+    )]
+
+
+def check_net_orphan(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """孤网：只有一个引脚、且没有任何标签的网，通常是断线留下的 N$。"""
+    out: list[Finding] = []
+    labels = {l.net for l in man.labels if l.net}
+    for n in man.nets:
+        if len(n.pins) != 1:
+            continue
+        if n.name in labels:
+            continue
+        if (n.name or "").startswith("N$") or not n.name:
+            ref, num = n.pins[0]
+            out.append(Finding(
+                rule="S-NET-ORPHAN", severity=SOFT,
+                message=f"网络 {n.name or '(无名)'} 只连着 {ref} 的 {num} 脚，没有标签，疑似断线",
+                elements=[_el("net", n.name or "N$")],
+                suggest=["补线把它接到目标网络", "或补同名标签；确认是废网络就删线"],
+            ))
+    return out
+
+
 ALL_CHECKS = ALL_CHECKS + (check_diagonal, check_wire_overlap,
                            check_label_orientation, check_label_excess,
                            check_label_only_pin, check_whitespace, check_underdrawn, check_module_gap,
-                           check_wire_dangling)
+                           check_wire_dangling, check_page_overflow, check_net_orphan,
+                           check_page_unbound)
 
 
 def run_rules(man: Manifest, cfg: RulesConfig | None = None) -> list[Finding]:

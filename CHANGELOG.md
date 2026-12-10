@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.30.0
+
+- **防自停机械门**：新工具 `jlc_schematic_next`（done/mustContinue/reason/nextPage/blocked）、`jlc_schematic_board`（全页看板）；
+  判据被改 → 停手报告；有未达标/无当前判据记录 → `mustContinue=true` 且明确「不得结束回合」。
+- **多代理并行**：新工具 `jlc_schematic_claim` / `jlc_schematic_release`（30 分钟 TTL、路径归一、不能替别人释放）；
+  verify 增加 `owner`，占用不一致只警告不阻塞读。面板 Hero 增「并行占用」与判据版本。
+- **修一个会变成「永不收工」的 bug**：`progressOf` 曾把任何旧判据记录算 stale，重锁后 done 永远 false；改为只有「没有当前判据记录」才算 stale。
+- **BOM**：新增 xlsx/csv 双读、位号列自动探测、坐标噪声过滤（真实表定位到 B 列、160 个位号、噪声 0）。
+- **board↔sheet**：摸清权威链路并补 manifest 绑定字段；新增 `S-PAGE-UNBOUND`（自由图是常态，**默认关闭**）。
+- 测试 69 → **96 条**（三新规则各命中/不命中/边界）。
+- 文档：`docs/PARALLEL-DRAWING.md`、`docs/ENGINE-FIX-REPORT.md`、`docs/ORCH-FIX-REPORT.md`；AGENTS 与两套提示词写死 next/claim 流程。
+
+## 0.29.0
+
+- 新增硬规则 `H-CONTENT-OVERFLOW`：`page_conflict` 时 H-OFF-PAGE 被跳过，这里按声明图框（A4/A3/A2/A5）单独判越界。实测 SCH03 内容 1633×841 超出 A4 → FAIL（此前假 hard=0）。
+- 新增 `S-NET-ORPHAN`：只有一个引脚且无标签的孤网（断线留下的 N$），实测 SCH03 命中 2 处。
+- `draw emit` 连接线不再带网名（`wire_named` 默认 false）——带网名会在 EDA 生成可见 NET 标签，导致"删标签反而增标签"（fixer1 实测的 −10.3 负收益根因）。
+- `draw relabel` 增加同线守卫：锚点与目标已在同一条同网导线上时跳过，不再产出重复走线。
+
 ## 0.28.0
 
 - 待办去重键改为「路径+规则+归一化消息」（不再含易变元素 id）；新增历史压缩：每页只保留最近 20 条、总量仍封顶 500。
