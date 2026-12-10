@@ -124,9 +124,9 @@ window.__ModuleLoader__.load({
       if (mode === 'runs') {
         const list = history.slice(0, windowN || history.length).reverse();
         return list.map((x) => ({
-          label: new Date(h.at).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' }),
-          full: `${h.file || h.path}\n${new Date(h.at).toLocaleString()}`,
-          value: h.score, path: h.path, file: h.file,
+          label: new Date(x.at).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' }),
+          full: `${x.file || x.path}\n${new Date(x.at).toLocaleString()}`,
+          value: x.score, path: x.path, file: x.file,
         }));
       }
       const a = new Date(anchor);

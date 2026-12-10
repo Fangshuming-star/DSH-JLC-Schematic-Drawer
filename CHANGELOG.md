@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.40.3
+
+- 修 K 线图空白：`buildSeries` 的 `runs` 分支参数改名成 `x` 后，函数体仍引用 `h.at / h.score`（此时 `h` 是 createElement），
+  导致每个数据点的 `value` 是 `undefined` → 蜡烛全 NaN 不绘制，只剩量柱。已把函数体同步改成 `x`。
+- `lint-client.mjs` 增加 `x-shadow` 检查：回调参数已改名 `x` 但正文仍引用 `h.` 时直接失败。
+
 ## 0.40.2
 
 - 修面板崩溃 `TypeError: h is not a function`：图纸下拉里 `.map((h) => [h.path, h])` 把 createElement 别名 `h` 遮蔽了。
