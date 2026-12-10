@@ -10,7 +10,7 @@
  */
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -218,9 +218,17 @@ function readGateLock() {
   }
 }
 
+function clearReadonly(file) {
+  try { chmodSync(file, 0o666); } catch { /* 忽略 */ }
+}
+
 function writeGateLock(lock) {
   mkdirSync(workDir(), { recursive: true });
-  writeFileSync(gateLockFile(), JSON.stringify(lock, null, 2), 'utf8');
+  const file = gateLockFile();
+  clearReadonly(file);
+  writeFileSync(file, JSON.stringify(lock, null, 2), 'utf8');
+  // 硬锁：置为只读。普通写/覆盖会被系统拒绝；插件自己重锁前会先清只读位。
+  try { chmodSync(file, 0o444); } catch { /* 平台不支持则退化为检测层 */ }
 }
 
 /** 当前判据是否与锁定值一致；未锁定时返回 locked:false。 */
@@ -424,6 +432,7 @@ export function apply(ctx) {
       try { body = JSON.parse(await request.text()); } catch { body = {}; }
       const current = loadState();
       if (body.action === 'clear') {
+        try { clearReadonly(gateLockFile()); } catch { /* 忽略 */ }
         try { unlinkSync(gateLockFile()); } catch { /* 已不存在 */ }
         return json(200, { ok: true, gate: gateStatus(current) });
       }
