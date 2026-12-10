@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.34.0
+
+- **找到并接上删除导线的真接口**：`eda.sch_SourcePrimitiveWire.remove({identity, primitiveId})`（`doc api --class-name` 查出方法表：`add` / `remove` / `removePinWires`；之前试的 `delete` 不存在）。
+  `draw emit` 现会为 `delete_wire` 类型的 op 生成 `wire.remove` 调用 —— `draw dedup` 的计划从此可以落图。
+- **emit 产物自定位**：生成脚本开头用 `eda.dmt_Project.getCurrentProjectInfo()` 按名字解析
+  `projectId / schematicUuid / pageUuid`，不再依赖外部传死的工程 uuid（实测同一备份工程重开时 uuid 会变，硬编码会 `PROJECT_NOT_FOUND`）。
+- 文档补充该接口契约与「写后需 waitForPersistReady，随后约 1 秒才可读到新数据」。
+
 ## 0.33.0
 
 - `draw relayout` 增强：新增 `connect_plan`（位移后每个网络的引脚新坐标表，供重建连线）与 `predicted`
