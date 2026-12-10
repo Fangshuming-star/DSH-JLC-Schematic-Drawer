@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.32.0
+
+- 新增基元 `draw relayout --page P [--page-size A4] [--gap 20] [--cols 0] [--out plan.json]`：
+  按共享网做并查集聚类，把器件压进声明图框；输出每个器件的位移与目标包围盒，并给出
+  `before_size / after_size / fits / clusters`。用来治 `H-CONTENT-OVERFLOW` 与 `S-MODULE-SPARSE`，
+  不改判据、不写图（落位移后用 draw apply/emit 走已验证通道）。
+- 实测：SCH10 1382x325 → 634x748（A4 可放入）；SCH06 1387x140 → 615x620。
+- 测试 96 → **100 条**（新增 tests/test_relayout.py 4 条，含网聚类相邻性与位移断言）。
+
 ## 0.31.0
 
 - **修 `draw emit` 两个阻断级错误**（eda-writer 实跑取证）：

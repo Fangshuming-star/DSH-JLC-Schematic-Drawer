@@ -192,6 +192,20 @@ def cmd_draw(args) -> int:
         out = simulate(args.page, plan, float(getattr(args, "min_score", 94.0) or 94.0))
         print(json.dumps(out, ensure_ascii=False, indent=1))
         return 0
+    if args.action == "relayout":
+        from .draw import plan_relayout
+        if not args.page:
+            print("用法：schopt draw relayout --page 页.esch2 [--page-size A4] [--gap 20] [--cols 0] [--out plan.json]", file=sys.stderr)
+            return 2
+        man, _ = _manifest_from_any(args.page, 0, 8.0)
+        plan = plan_relayout(man, page_size=getattr(args, "page_size", None) or "A4",
+                             gap=float(getattr(args, "gap", 20.0) or 20.0),
+                             cols=int(getattr(args, "cols", 0) or 0))
+        if getattr(args, "out", None):
+            _save_json(args.out, plan)
+        print(json.dumps({k: v for k, v in plan.items() if k != "ops"}, ensure_ascii=False, indent=1))
+        print(f"ops: {len(plan.get('ops', []))}", file=sys.stderr)
+        return 0 if plan.get("fits") else 1
     if args.action == "dedup":
         from .draw import plan_dedup
         if not args.page:
@@ -455,7 +469,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_bom)
 
     sp = sub.add_parser("draw", help="[骨架] 绘图基元：stub / bus / relabel（详见 docs/roadmap-ace.md）")
-    sp.add_argument("action", choices=["stub", "bus", "relabel", "merge", "apply", "emit", "dedup"])
+    sp.add_argument("action", choices=["stub", "bus", "relabel", "merge", "apply", "emit", "dedup", "relayout"])
     sp.add_argument("--page", help="目标页 .esch2")
     sp.add_argument("--pins", help="引脚列表，如 U1.1,U2.3")
     sp.add_argument("--length", type=float, default=20.0, help="短桩长度（默认 20 单位）")

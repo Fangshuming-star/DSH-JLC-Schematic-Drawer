@@ -336,3 +336,84 @@ def nc_candidates(page: str, cfg=None) -> dict[str, Any]:
     return {"ok": True, "page": page, "unconnected": rows,
             "nc_suggestions": cands,
             "note": "只给候选，写不写进 ncPins 由用户决定"}
+
+
+PAGE_SIZES = {"A4": (1169.0, 826.0), "A3": (1654.0, 1169.0),
+              "A2": (2339.0, 1654.0), "A5": (826.0, 584.0)}
+
+
+def plan_relayout(man: Manifest, page_size: str = "A4", gap: float = 20.0,
+                  cols: int = 0, margin: float = 20.0) -> dict[str, Any]:
+    """把器件按网聚类后压紧排布进图框：治 H-CONTENT-OVERFLOW 与 S-MODULE-SPARSE。"""
+    comps = [c for c in man.components if not _nonpart(c) and c.body]
+    if not comps:
+        return {"ok": False, "error": "no components"}
+    # 按共享网聚类（并查集）
+    parent = {c.ref: c.ref for c in comps}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    by_ref = {c.ref: c for c in comps}
+    for net in man.nets:
+        refs = [r for (r, _n) in net.pins if r in by_ref]
+        for r in refs[1:]:
+            union(refs[0], r)
+    clusters: dict[str, list] = {}
+    for c in comps:
+        clusters.setdefault(find(c.ref), []).append(c)
+    order = sorted(clusters.values(), key=lambda g: -len(g))
+    flat = [c for g in order for c in g]
+
+    dw, dh = PAGE_SIZES.get(str(page_size).upper(), PAGE_SIZES["A4"])
+    n = len(flat)
+    if cols <= 0:
+        cols = max(1, min(n, int((dw - 2 * margin) // 160) or 1))
+    rows = (n + cols - 1) // cols
+    cell_w = (dw - 2 * margin) / cols
+    cell_h = min((dh - 2 * margin) / rows, 220.0)
+
+    ops: list[dict] = []
+    bbox = [None, None, None, None]
+    for i, c in enumerate(flat):
+        r, col = divmod(i, cols)
+        b = c.body
+        w, h = b.x2 - b.x1, b.y2 - b.y1
+        cx = margin + cell_w * (col + 0.5)
+        cy = -(margin + cell_h * (r + 0.5))
+        nx1, ny1 = cx - w / 2, cy - h / 2
+        dx, dy = nx1 - b.x1, ny1 - b.y1
+        ops.append({"move_component": {"ref": c.ref, "dx": round(dx, 1), "dy": round(dy, 1)},
+                    "to": [round(nx1, 1), round(ny1, 1), round(nx1 + w, 1), round(ny1 + h, 1)]})
+        if bbox[0] is None:
+            bbox = [nx1, ny1, nx1 + w, ny1 + h]
+        else:
+            bbox = [min(bbox[0], nx1), min(bbox[1], ny1),
+                    max(bbox[2], nx1 + w), max(bbox[3], ny1 + h)]
+
+    # 现状包围盒
+    bx1 = min(c.body.x1 for c in comps); by1 = min(c.body.y1 for c in comps)
+    bx2 = max(c.body.x2 for c in comps); by2 = max(c.body.y2 for c in comps)
+    now_w, now_h = bx2 - bx1, by2 - by1
+    new_w, new_h = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    fits = new_w <= dw and new_h <= dh
+    return {
+        "ok": True, "action": "relayout", "page_size": page_size.upper(),
+        "page": [dw, dh], "gap": gap, "cols": cols, "rows": rows,
+        "clusters": [{"size": len(g), "refs": [c.ref for c in g]} for g in order],
+        "before_bbox": [bx1, by1, bx2, by2], "before_size": [now_w, now_h],
+        "after_bbox": [round(v, 1) for v in bbox], "after_size": [round(new_w, 1), round(new_h, 1)],
+        "fits": fits,
+        "summary": (f"从 {now_w:.0f}x{now_h:.0f} 压到 {new_w:.0f}x{new_h:.0f}"
+                    f"（图框 {dw:.0f}x{dh:.0f}，{'可放入' if fits else '仍超出'}）"),
+        "ops": ops,
+        "note": "移动器件后必须重连导线与标签：先落位移，再按新引脚坐标重建该页连线，最后 verify。",
+    }
