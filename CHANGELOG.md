@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.40.1
+
+- 修面板崩溃 `ReferenceError: ui is not defined`：`useState` 初始化器里引用了组件作用域尚未声明的 `ui`；
+  改为空初始值 + 在既有的 ui 恢复 effect 里读 `state.ui.projectRoot`。
+
 ## 0.40.0（图纸与项目切换）
 
 - 预览卡片头部新增两个下拉：**项目**（从历史路径按 `/sch/` 前缀推导，可切「全部项目」）与**图纸**（该项目下所有审核过的页，选中最新的那次记录）。

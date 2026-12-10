@@ -338,7 +338,7 @@ window.__ModuleLoader__.load({
       const [path, setPath] = React.useState('');
       const [selectedId, setSelectedId] = React.useState(null);
       const [toast, setToast] = React.useState('');
-      const [projRoot, setProjRoot] = React.useState(() => (ui && ui.projectRoot) || '');
+      const [projRoot, setProjRoot] = React.useState('');
 
       const refresh = React.useCallback(async () => {
         try {
@@ -372,6 +372,7 @@ window.__ModuleLoader__.load({
         if (typeof u.windowN === 'number') setWindowN(u.windowN);
         if (u.focusPath !== undefined) setFocusPath(u.focusPath);
         if (typeof u.zoom === 'number') setZoom(u.zoom);
+        if (u.projectRoot) setProjRoot(u.projectRoot);
         setPan({ x: Number(u.panX) || 0, y: Number(u.panY) || 0 });
       }, [state]);
 
