@@ -162,7 +162,7 @@ function runVerify(inputPath, state) {
       ? `本页未达标（score ${last.score} < ${last.threshold} 或 hard ${last.hard} > 0）。不得收工：继续修本页并用 jlc_schematic_verify 复验，直到 hard=0 且 score>=${last.threshold}。`
       : '本页已达标。');
   const prog = progressOf(state);
-  last.complete = prog.total > 0 && prog.remaining.length === 0 && prog.passed === prog.total;
+  last.complete = prog.total > 0 && prog.remaining.length === 0 && prog.passed === prog.total && (prog.stale || 0) === 0;
   last.summary = `score=${last.score} hard=${last.hard} soft=${last.soft} gate=${gate.ok ? 'ok' : 'changed'} complete=${last.complete}`;
   return { ok: true, last, gate, complete: last.complete };
 }

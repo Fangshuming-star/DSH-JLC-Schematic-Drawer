@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.2
+
+- `complete` 增加 stale=0 条件：存在旧判据记录时不算完成。
+
 ## 0.13.1
 
 - 修正 continueText：判据被改动时优先提示 gate.ok=false，不再误报“分数未达标”。
