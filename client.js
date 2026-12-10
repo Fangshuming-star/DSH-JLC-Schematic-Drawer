@@ -171,43 +171,95 @@ window.__ModuleLoader__.load({
       return out;
     }
 
-    /** 折线：空档断线，不把 0 连成谷 */
-    function LineChart({ points, threshold, width = 360, height = 90 }) {
+    /** 抽稀：点太多时按桶取最大值，保留谷底形状的同时把点数压到 maxN 以内 */
+    function slim(points, maxN) {
+      const n = points.length;
+      if (!maxN || n <= maxN) return { points, slimmed: false };
+      const size = Math.ceil(n / maxN);
+      const out = [];
+      for (let i = 0; i < n; i += size) {
+        const bucket = points.slice(i, i + size);
+        let best = bucket[0];
+        for (const p of bucket) if ((p.value || 0) > (best.value || 0)) best = p;
+        out.push({ ...best, label: bucket[0].label, full: `${bucket[0].full || bucket[0].label} ~ ${bucket[bucket.length - 1].full || bucket[bucket.length - 1].label}` });
+      }
+      return { points: out, slimmed: true };
+    }
+
+    /** 可横向滚动的画布：内容比容器宽时可拖动/滚动 */
+    function ScrollBox({ minWidth, height, children }) {
+      const box = React.useRef ? React.useRef(null) : { current: null };
+      const drag = React.useRef ? React.useRef({ on: false, x: 0, left: 0 }) : { current: {} };
+      const onDown = (e) => {
+        drag.current = { on: true, x: e.clientX, left: box.current ? box.current.scrollLeft : 0 };
+      };
+      const onMove = (e) => {
+        if (!drag.current.on || !box.current) return;
+        box.current.scrollLeft = drag.current.left - (e.clientX - drag.current.x);
+      };
+      const onUp = () => { drag.current.on = false; };
+      return h('div', {
+        ref: box, onMouseDown: onDown, onMouseMove: onMove, onMouseUp: onUp, onMouseLeave: onUp,
+        style: { overflowX: 'auto', overflowY: 'hidden', cursor: 'grab', paddingBottom: 2 },
+      }, h('div', { style: { minWidth: minWidth, height } }, children));
+    }
+
+    /** 折线：空档断线；点太密时抽稀，可横向滚动 */
+    function LineChart({ points, threshold, height = 90, maxN = 160, boxWidth }) {
       const n = points.length;
       if (!n) return h('div', { style: cardHint }, '还没有数据点。');
-      const stepX = n > 1 ? (width - 10) / (n - 1) : 0;
+      const { points: pts, slimmed } = slim(points, maxN);
+      const m = pts.length;
+      const width = Math.max(boxWidth || 360, m * (m > 60 ? 4 : 7));
+      const stepX = m > 1 ? (width - 10) / (m - 1) : 0;
       const y = (v) => height - 10 - (pct(v) / 100) * (height - 20);
-      const dots = points.map((p, i) => ({ x: 5 + i * stepX, y: y(p.value), p })).filter((d) => !d.p.empty);
+      const dots = pts.map((p, i) => ({ x: 5 + i * stepX, y: y(p.value), p })).filter((d) => !d.p.empty);
       const segs = [];
       let cur = [];
-      points.forEach((p, i) => {
+      pts.forEach((p, i) => {
         if (p.empty) { if (cur.length) segs.push(cur); cur = []; return; }
         cur.push([5 + i * stepX, y(p.value)]);
       });
       if (cur.length) segs.push(cur);
       const ty = y(threshold);
-      return h('svg', { width: '100%', height, viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': '分数趋势' },
-        h('line', { x1: 4, x2: width - 4, y1: ty, y2: ty, stroke: 'currentColor', strokeOpacity: 0.3, strokeDasharray: '4 4', strokeWidth: 1 }),
-        segs.map((seg, i) => h('polyline', { key: i, points: seg.map(([x, yy]) => `${x.toFixed(1)},${yy.toFixed(1)}`).join(' '), fill: 'none', stroke: '#247bbf', strokeWidth: 2, strokeLinejoin: 'round' })),
-        dots.map((d, i) => h('circle', { key: i, cx: d.x, cy: d.y, r: 2.4, fill: d.p.value >= threshold ? '#2e7d32' : '#e08a00' })),
+      const r = stepX >= 6 ? 2.0 : (stepX >= 2.5 ? 1.2 : 0);
+      return h('div', null,
+        h(ScrollBox, { minWidth: width, height },
+          h('svg', { width, height, viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': '分数趋势' },
+            h('line', { x1: 4, x2: width - 4, y1: ty, y2: ty, stroke: '#2e7d32', strokeOpacity: 0.45, strokeDasharray: '4 4', strokeWidth: 1 }),
+            segs.map((seg, i) => h('polyline', { key: i, points: seg.map(([x, yy]) => `${x.toFixed(1)},${yy.toFixed(1)}`).join(' '), fill: 'none', stroke: '#247bbf', strokeWidth: 1.6, strokeLinejoin: 'round' })),
+            r > 0 ? dots.map((d, i) => h('circle', { key: i, cx: d.x, cy: d.y, r, fill: d.p.value >= threshold ? '#2e7d32' : '#e08a00' })) : null,
+          )),
+        slimmed ? h('div', { style: { ...cardHint, marginTop: 2 } }, `点太多，已按桶取最大值抽稀到 ${m} 个（横向可拖动）`) : null,
       );
     }
 
-    /** 柱状：一次画满整个区间，空档为 0 高度并淡显 */
-    function ColumnChart({ points, threshold, height = 96, onPick }) {
+    /** 柱状：可横向滚动；一次画满区间，空档为虚线 */
+    function ColumnChart({ points, threshold, height = 96, onPick, maxN = 200 }) {
       if (!points.length) return h('div', { style: cardHint }, '还没有数据。');
-      return h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 2, height: height + 22, marginTop: 8 } },
-        points.map((p, i) => h('div', {
-          key: i, title: `${p.full || p.label}：${p.value.toFixed ? p.value.toFixed(1) : p.value}`,
-          onClick: () => onPick && onPick(p),
-          style: { flex: 1, minWidth: 6, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1, cursor: onPick ? 'pointer' : 'default' },
-        },
-          h('div', {
-            title: `${p.full}：${p.value.toFixed ? p.value.toFixed(1) : p.value}`,
-            style: { width: '70%', height: `${Math.max(p.empty ? 1 : 2, (pct(p.value) / 100) * height)}px`, borderRadius: '3px 3px 0 0', background: p.empty ? 'transparent' : (p.value >= threshold ? '#2e7d32' : '#e08a00'), opacity: p.empty ? 0.25 : 1, border: p.empty ? '1px dashed currentColor' : 'none' },
-          }),
-          h('div', { style: { fontSize: 9, opacity: 0.55, maxWidth: 24, overflow: 'hidden', whiteSpace: 'nowrap' }, title: p.full }, p.label),
-        )),
+      const { points: pts, slimmed } = slim(points.map((p) => ({ ...p, value: p.empty ? 0 : p.value })), maxN);
+      const barW = 12;
+      const width = Math.max(320, pts.length * barW);
+      return h('div', null,
+        h(ScrollBox, { minWidth: width, height: height + 24 },
+          h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 2, height: height + 22, paddingTop: 6, width } },
+            pts.map((p, i) => h('div', {
+              key: i, title: `${p.full || p.label}：${Number(p.value).toFixed(1)}`,
+              onClick: () => onPick && onPick(p),
+              style: { flex: `0 0 ${barW - 2}px`, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1, cursor: onPick ? 'pointer' : 'default' },
+            },
+              h('div', {
+                style: {
+                  width: '66%', height: `${Math.max(p.empty ? 1 : 2, (pct(p.value) / 100) * height)}px`,
+                  borderRadius: '2px 2px 0 0',
+                  background: p.empty ? 'transparent' : (p.value >= threshold ? '#2e7d32' : '#e08a00'),
+                  border: p.empty ? '1px dashed currentColor' : 'none', opacity: p.empty ? 0.3 : 1,
+                },
+              }),
+              h('div', { style: { fontSize: 9, opacity: 0.5, maxWidth: barW, overflow: 'hidden', whiteSpace: 'nowrap' } }, p.label),
+            )),
+          )),
+        slimmed ? h('div', { style: { ...cardHint, marginTop: 2 } }, `柱数已聚合到 ${pts.length} 个（横向可拖动）`) : null,
       );
     }
 
