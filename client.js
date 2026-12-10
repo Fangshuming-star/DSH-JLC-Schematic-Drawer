@@ -282,7 +282,7 @@ window.__ModuleLoader__.load({
         };
         el.addEventListener('wheel', onWheel, { passive: false });
         return () => el.removeEventListener('wheel', onWheel);
-      }, [selected && selected.id]);
+      }, [state?.last?.id]);
 
       const patch = async (body) => {
         setBusy(true);
