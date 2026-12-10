@@ -40,8 +40,6 @@ class RulesConfig:
     pin_float_severity: str = SOFT
     overlap_tolerance: float = 1.0          # 导线共线重合判定（长度）
     label_rot_penalty_on: bool = False  # EDA 渲染会自动保持文字方向，默认关闭，避免误判       # 标签文字倒置检查
-    net_label_limit: int = 2                # 信号网每网标签上限
-    power_label_limit: int = 6              # 电源/地网每网标签上限
     # 有意悬空（NC）的引脚模式，如 J1.3、J*.4；命中则不计未连接
     nc_patterns: list[str] = field(default_factory=list)
     check_off_page: bool = True
@@ -65,7 +63,7 @@ class RulesConfig:
         "H-WIRE-OVERLAP": 0.0,
         "S-WIRE-DUP": 1.0,
         "S-LABEL-ROT": 1.0,
-        "S-NET-LABEL-LIMIT": 1.5,
+        "S-NET-LABEL-EXCESS": 1.5,
     })
 
     def to_dict(self) -> dict[str, Any]:
@@ -924,24 +922,33 @@ def check_label_orientation(man: Manifest, cfg: RulesConfig) -> list[Finding]:
     return out
 
 
-def check_net_label_limit(man: Manifest, cfg: RulesConfig) -> list[Finding]:
-    """同网标签过多：信号网 >2、电源/地网 >6 逐个计。"""
+def check_label_excess(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """标签应减到最少：本地网络可减到 0（实线连通即可命名），电源/跨页网络最少留 1。
+
+    不设固定上限——按「还能减几个」计罚，减得越多分越高。
+    """
     out: list[Finding] = []
     counts = Counter(l.net for l in man.labels if l.net)
     for net, n in counts.items():
-        limit = cfg.power_label_limit if _is_power_net(net) else cfg.net_label_limit
-        if n <= limit:
+        need = 1 if _is_power_net(net) else 0
+        excess = n - need
+        if excess <= 0:
             continue
         out.append(Finding(
-            rule="S-NET-LABEL-LIMIT", severity=SOFT,
-            message=f"网络 {net} 有 {n} 个标签（上限 {limit}），应改用导线或总线单标",
+            rule="S-NET-LABEL-EXCESS", severity=SOFT,
+            message=(f"网络 {net} 有 {n} 个标签；本地实连后最少只需 {need} 个，"
+                     f"还可以再减 {excess} 个"),
             elements=[_el("net", net)],
-            suggest=[f"{net} 用一条母线 + 1 个标签", "页内连接改为实线，标签只留跨页/电源处"],
+            penalty=float(min(excess, 6)),
+            suggest=["每删掉一个标签，就用一条正交实线把该引脚接到同网另一引脚",
+                     "减到只剩 1 个（电源/跨页）或 0 个（完全页内连通）为止",
+                     "每减一处立即 verify，确认没有新增悬空或穿体"],
         ))
     return out
 
+
 ALL_CHECKS = ALL_CHECKS + (check_diagonal, check_wire_overlap,
-                           check_label_orientation, check_net_label_limit)
+                           check_label_orientation, check_label_excess)
 
 
 def run_rules(man: Manifest, cfg: RulesConfig | None = None) -> list[Finding]:

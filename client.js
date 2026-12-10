@@ -699,8 +699,6 @@ window.__ModuleLoader__.load({
             h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, '规则与权重（高级，默认即可）'),
             h('div', { style: cardHint }, '留空 = 引擎默认；改动会写进 state.rules，并随每次审核传给引擎。'),
             ...[
-              ['net_label_limit', '信号网标签上限', 2],
-              ['power_label_limit', '电源网标签上限', 6],
               ['overlap_tolerance', '导线重合容差', 1],
               ['wire_body_tolerance', '穿体容差', 0.5],
             ].map(([key, label, def]) => h('div', { key, style: { ...row, marginTop: 4 } },
