@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.31.0
+
+- **修 `draw emit` 两个阻断级错误**（eda-writer 实跑取证）：
+  ① 坐标字段应为 `line` 不是 `points`，且必须是扁平 `[x1,y1,…]`（点对数组会被静默当零长线跳过）；
+  ② 命名空间应为 `eda.sch_*` 不是 `lceda.sch_*`（CLI 沙箱里根本没有 `lceda`）。
+- 重新生成 SCH10 落图 JS：`emit-check` → hardCount 0（PASS_WITH_WARNINGS，唯一 soft 是静态检查看不到 `.flat()`）。
+- 新增 `integration/rev-e-writer/` 扩展实现（`external.reveWriter.apply`）与离线探针（selftest 24/24、emit-check、verify-write、query-api）。
+- 新增 `docs/EDA-WRITE-PATH.md`：注册机制、4 个写接口精确契约、失败模式、`--fn` 只认 `run`、沙箱 `with(sandbox)` 屏蔽 globalThis 等结论。
+
 ## 0.30.0
 
 - **防自停机械门**：新工具 `jlc_schematic_next`（done/mustContinue/reason/nextPage/blocked）、`jlc_schematic_board`（全页看板）；

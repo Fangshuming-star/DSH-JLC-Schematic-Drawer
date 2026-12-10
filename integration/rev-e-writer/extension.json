@@ -1,0 +1,19 @@
+{
+    "name": "rev-e-writer",
+    "uuid": "revewriter0001",
+    "displayName": "RevE Writer (schopt ops → 落图)",
+    "description": "把 schopt draw 计划的 ops 落到工程源数据：导线 / 删网络标签 / 加网络标签，并等待落盘。对外接口 external.reveWriter.apply。",
+    "version": "0.1.0",
+    "publisher": "local",
+    "categories": "",
+    "keywords": [],
+    "images": {},
+    "activationEvents": {
+        "onStartupFinished": true,
+        "onLogged": true
+    },
+    "entry": "js/index.js",
+    "files": {
+        "/js/index.js": "2dd479e14df56deb8bc52ea729a24d84"
+    }
+}
