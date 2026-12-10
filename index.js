@@ -10,7 +10,7 @@
  */
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,6 +41,8 @@ const DEFAULTS = {
   rules: {},
   // 跨页信号网白名单（通配符），命中允许保留 1 个标签
   globalNets: [],
+  // 判据版本历史（最近 5 次锁定）
+  judgeHistory: [],
   lang: 'zh',
 };
 
@@ -105,9 +107,10 @@ function runVerify(inputPath, state) {
   const nc = String(state.ncPins || '').split(',').map((x) => x.trim()).filter(Boolean);
   const custom = (state.rules && typeof state.rules === 'object') ? state.rules : {};
   const globals = Array.isArray(state.globalNets) ? state.globalNets : [];
-  if (nc.length || Object.keys(custom).length || globals.length) {
+  const others = siblingNets(inputPath);
+  if (nc.length || Object.keys(custom).length || globals.length || others.length) {
     const cfgPath = join(runs, `${id}.config.json`);
-    writeFileSync(cfgPath, JSON.stringify({ ...custom, nc_patterns: nc, global_nets: globals }), 'utf8');
+    writeFileSync(cfgPath, JSON.stringify({ ...custom, nc_patterns: nc, global_nets: globals, other_nets: others }), 'utf8');
     args.push('--config', cfgPath);
   }
   const proc = spawnSync(pickPython(), args, {
@@ -164,6 +167,7 @@ function runVerify(inputPath, state) {
   const prog = progressOf(state);
   last.complete = prog.total > 0 && prog.remaining.length === 0 && prog.passed === prog.total && (prog.stale || 0) === 0;
   last.summary = `score=${last.score} hard=${last.hard} soft=${last.soft} gate=${gate.ok ? 'ok' : 'changed'} complete=${last.complete}`;
+  last.judgeVersion = String(gate.lockedHash || '').slice(0, 8) || null;
   return { ok: true, last, gate, complete: last.complete };
 }
 
@@ -270,6 +274,41 @@ function pruneHistory(state) {
   }
 }
 
+
+const NET_RE = /\{[^{}]*"key":"NET"[^{}]*\}/g;
+const netCache = new Map();
+
+/** 同工程其它页出现过的网络名（按目录缓存，mtime 变化才重扫）。 */
+function siblingNets(currentPath) {
+  const dir = currentPath.replace(/[\\/][^\\/]+$/, '');
+  let stamp = 0;
+  let files = [];
+  try {
+    files = readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.esch2'));
+    for (const f of files) stamp += statSync(join(dir, f)).mtimeMs;
+  } catch {
+    return [];
+  }
+  const key = `${dir}|${files.length}|${Math.round(stamp)}`;
+  if (netCache.has(key)) return netCache.get(key);
+  const me = currentPath.toLowerCase();
+  const out = new Set();
+  for (const f of files) {
+    const full = join(dir, f);
+    if (full.toLowerCase() === me) continue;
+    try {
+      const text = readFileSync(full, 'utf8');
+      for (const m of text.matchAll(NET_RE)) {
+        const v = /"value":"([^"]+)"/.exec(m[0]);
+        if (v) out.add(v[1]);
+      }
+    } catch { /* 跳过不可读页 */ }
+  }
+  const list = [...out];
+  netCache.set(key, list);
+  return list;
+}
+
 function progressOf(state) {
   const currentHash = gateHash(state);
   const byPath = new Map();
@@ -337,6 +376,8 @@ export function apply(ctx) {
         autoTodo: current.autoTodo,
         ui: current.ui,
         gate: gateStatus(current),
+        judgeVersion: String(gateStatus(current).lockedHash || '').slice(0, 8) || null,
+        judgeHistory: current.judgeHistory || [],
         progress: progressOf(current),
         reminder: (() => {
           const prog = progressOf(current);
@@ -480,6 +521,11 @@ export function apply(ctx) {
       }
       const lock = { hash: gateHash(current), at: new Date().toISOString(), threshold: current.threshold, ncPins: current.ncPins || '' };
       writeGateLock(lock);
+      current.judgeHistory = [
+        { hash: lock.hash.slice(0, 8), at: lock.at, threshold: current.threshold },
+        ...(Array.isArray(current.judgeHistory) ? current.judgeHistory : []),
+      ].slice(0, 5);
+      saveState(current);
       return json(200, { ok: true, gate: gateStatus(current) });
     }, 'jlc-sch: lock route');
 

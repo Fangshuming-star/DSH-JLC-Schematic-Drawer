@@ -42,6 +42,12 @@
 
 ## E. 绘图基元库（减少 557 次 bash 试错）
 
+> 2026-12-10：`draw stub` / `relabel` / `bus` / `merge` / `apply`(离线预演) / `emit`(生成 EDA JS) 均已实现。
+
+落图链路：`draw <基元> --out plan.json` → `draw apply --ops plan.json`（预演算分）→
+`draw emit --ops plan.json --project <uuid> --schematic <名> --page-name <名> --out apply.js` →
+`lceda-pro invoke --code-file apply.js` → `jlc_schematic_verify` 复验。
+
 **问题**：归档里 `ops_bash` 557 次、`write` 64 次，说明每个页面都在重新发明同样的操作。
 
 **三个基元**（建议先做）：

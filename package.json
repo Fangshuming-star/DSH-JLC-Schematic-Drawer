@@ -1,6 +1,6 @@
 {
   "name": "dsh-jlc-schematic-drawer",
-  "version": "0.13.2",
+  "version": "0.25.0",
   "description": "JLC schematic reviewer for AI-drawn EasyEDA schematics: verify, report, preview and auto-accept by threshold.",
   "type": "module",
   "license": "MIT",

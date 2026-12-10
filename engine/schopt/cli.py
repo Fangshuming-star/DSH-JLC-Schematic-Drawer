@@ -85,6 +85,8 @@ def cmd_verify(args) -> int:
         return 0 if rep["verdict"] == "pass" else 1
     man, _ = _manifest_from_any(args.input, args.page, 8.0)
     cfg = _cfg_from_args(args)
+    if getattr(args, "other_nets", None):
+        cfg.other_nets = json.loads(Path(args.other_nets).read_text(encoding="utf-8"))
     profile = load_profile(args.profile) if getattr(args, "profile", None) else None
     if profile:
         for k, v in profile_overrides(profile).items():
@@ -175,6 +177,181 @@ def cmd_apply(args) -> int:
     return 0
 
 
+def cmd_draw(args) -> int:
+    """绘图基元。当前实现：stub（补短桩 + 落标签的计划）；bus/relabel 未实现。"""
+    if args.action == "stub":
+        return _draw_stub(args)
+    if args.action == "emit":
+        return _draw_emit(args)
+    if args.action == "apply":
+        from .draw import simulate
+        if not args.page or not getattr(args, "ops_file", None):
+            print("用法：schopt draw apply --page 页.esch2 --ops ops.json [--min-score 94]", file=sys.stderr)
+            return 2
+        plan = json.loads(Path(args.ops_file).read_text(encoding="utf-8"))
+        out = simulate(args.page, plan, float(getattr(args, "min_score", 94.0) or 94.0))
+        print(json.dumps(out, ensure_ascii=False, indent=1))
+        return 0
+    if args.action == "merge":
+        from .draw import plan_merge
+        if not getattr(args, "pages", None):
+            print("用法：schopt draw merge --page-size 1170x825 --pages A.esch2,B.esch2 [--gap 20] [--cols 2]", file=sys.stderr)
+            return 2
+        try:
+            w, h = [float(x) for x in args.page_size.lower().split("x")]
+        except Exception:
+            print("--page-size 形如 1170x825", file=sys.stderr)
+            return 2
+        plan = plan_merge([p.strip() for p in args.pages.split(",") if p.strip()],
+                          w, h, gap=float(getattr(args, "gap", 20.0) or 20.0),
+                          cols=int(getattr(args, "cols", 2) or 2))
+        if getattr(args, "out", None):
+            _save_json(args.out, plan)
+        print(json.dumps(plan, ensure_ascii=False, indent=1))
+        return 0 if plan.get("ok") else 1
+    if args.action == "bus":
+        from .draw import plan_bus
+        if not args.page:
+            print("用法：schopt draw bus --page 页.esch2 [--radius 80] [--out ops.json]", file=sys.stderr)
+            return 2
+        man, _ = _manifest_from_any(args.page, 0, 8.0)
+        plan = plan_bus(man, radius=float(getattr(args, "radius", 80.0) or 80.0))
+        if getattr(args, "out", None):
+            _save_json(args.out, plan)
+        print(json.dumps(plan, ensure_ascii=False, indent=1))
+        return 0 if plan["ops"] else 1
+    if args.action == "relabel":
+        from .draw import plan_relabel
+        if not args.page:
+            print("用法：schopt draw relabel --page 页.esch2 [--keep 1] [--out ops.json]", file=sys.stderr)
+            return 2
+        man, _ = _manifest_from_any(args.page, 0, 8.0)
+        plan = plan_relabel(man, keep_per_net=int(getattr(args, "keep", 1) or 1))
+        if getattr(args, "out", None):
+            _save_json(args.out, plan)
+        print(json.dumps(plan, ensure_ascii=False, indent=1))
+        return 0 if plan["ops"] else 1
+    print(json.dumps({
+        "ok": False, "action": args.action, "status": "not_implemented",
+        "design": "docs/roadmap-ace.md（stub 已实现；relabel → bus 待做）",
+    }, ensure_ascii=False))
+    return 2
+
+
+def _draw_emit(args) -> int:
+    """把 ops 计划编译成嘉立创 EDA CLI 可执行的 JS（不执行）。"""
+    if not getattr(args, "ops_file", None) or not args.project:
+        print("用法：schopt draw emit --ops plan.json --project <uuid> --schematic <名> "
+              "--page-name <名> --out apply.js", file=sys.stderr)
+        return 2
+    plan = json.loads(Path(args.ops_file).read_text(encoding="utf-8"))
+    ops = plan.get("ops", [])
+    head = {"projectId": args.project, "schematicName": args.schematic,
+            "pageName": args.page_name}
+    lines = [
+        "// 由 schopt draw emit 生成：按 ops 落图。执行前确认工程/图页名正确。",
+        f"const H = {json.dumps(head, ensure_ascii=False)};",
+        "const out = { wires: 0, labelsAdded: 0, labelsRemoved: 0, errors: [] };",
+        "function segs(op) {",
+        "  if (op.wire) return [op.wire];",
+        "  const r = [];",
+        "  if (op.spine) r.push(op.spine);",
+        "  for (const d of (op.drops || [])) r.push(d);",
+        "  return r;",
+        "}",
+        "async function main() {",
+        "  for (const op of OPS) {",
+        "    for (const pts of segs(op)) {",
+        "      if (!pts || pts.length < 2) continue;",
+        "      const r = await lceda.sch_SourcePrimitiveWire.add({ ...H, net: op.net || '', points: pts });",
+        "      if (r && r.ok) out.wires += 1; else out.errors.push({ op, api: 'wire.add', r });",
+        "    }",
+        "    for (const d of [].concat(op.delete_labels || [], op.delete_label ? [op.delete_label] : [])) {",
+        "      const id = String(d.id || '').replace(/^nl:/, '');",
+        "      const r = await lceda.sch_SourcePrimitiveAttribute.removeNetLabel({ ...H, primitiveId: id });",
+        "      if (r && r.ok) out.labelsRemoved += 1; else out.errors.push({ d, api: 'removeNetLabel', r });",
+        "    }",
+        "    if (op.label) {",
+        "      const r = await lceda.sch_SourcePrimitiveAttribute.addNetLabel({ ...H, net: op.label.net, x: op.label.x, y: op.label.y });",
+        "      if (r && r.ok) out.labelsAdded += 1; else out.errors.push({ op, api: 'addNetLabel', r });",
+        "    }",
+        "  }",
+        "  await lceda.sch_SourceDocument.waitForPersistReady(H);",
+        "  return out;",
+        "}",
+        f"const OPS = {json.dumps(ops, ensure_ascii=False)};",
+        "main().then((o) => { console.log(JSON.stringify(o)); }).catch((e) => { console.log(JSON.stringify({ fatal: String(e) })); });",
+    ]
+    text = "\n".join(lines)
+    if getattr(args, "out", None):
+        Path(args.out).write_text(text, encoding="utf-8")
+        print(json.dumps({"ok": True, "out": args.out, "ops": len(ops)}, ensure_ascii=False))
+    else:
+        print(text)
+    return 0
+
+
+def _draw_stub(args) -> int:
+    import math
+    if not args.page or not args.pins:
+        print("用法：schopt draw stub --page 页.esch2 --pins U1.1,U2.3 [--length 20]", file=sys.stderr)
+        return 2
+    man, _ = _manifest_from_any(args.page, 0, 8.0)
+    by_ref = {c.ref: c for c in man.components}
+    ops = []
+    for item in args.pins.split(","):
+        ref, _, num = item.strip().partition(".")
+        comp = by_ref.get(ref)
+        pin = next((p for p in comp.pins if p.number == num), None) if comp else None
+        if not pin:
+            ops.append({"pin": item, "ok": False, "reason": "找不到该引脚"})
+            continue
+        if not pin.net:
+            ops.append({"pin": item, "ok": False, "reason": "该脚没有网络，不需要标签"})
+            continue
+        ang = math.radians(pin.direction)
+        ex = round(pin.at[0] + args.length * math.cos(ang), 3)
+        ey = round(pin.at[1] + args.length * math.sin(ang), 3)
+        ops.append({
+            "pin": item, "ok": True, "net": pin.net,
+            "wire": [list(pin.at), [ex, ey]],
+            "label": {"net": pin.net, "x": ex, "y": ey},
+            "note": "先画 wire，再把同名标签放到末端；改完立刻 verify",
+        })
+    dry = getattr(args, "dry_run", True)
+    print(json.dumps({"ok": True, "action": "stub", "page": args.page,
+                      "dry_run": dry, "ops": ops,
+                      "apply": "本命令只出计划；落图请用 EDA CLI 按 ops 执行"}, ensure_ascii=False, indent=1))
+    return 0
+
+
+def cmd_bom(args) -> int:
+    import csv
+    man, _ = _manifest_from_any(args.page, 0, 8.0)
+    page_refs = {c.ref for c in man.components if c.ref and not c.ref.startswith("Symbol_")}
+    rows = list(csv.DictReader(Path(args.bom).read_text(encoding="utf-8-sig").splitlines()))
+    key = next((k for k in (rows[0].keys() if rows else []) if k.strip().upper() in
+                ("位号", "REF", "REFS", "REFERENCE", "DESIGNATOR")), None)
+    if not key:
+        print(json.dumps({"ok": False, "error": "BOM 里找不到位号列（位号/REF/Reference）"}, ensure_ascii=False))
+        return 2
+    bom_refs = set()
+    for r in rows:
+        for part in str(r.get(key) or "").replace("，", ",").split(","):
+            part = part.strip()
+            if part:
+                bom_refs.add(part)
+    missing = sorted(bom_refs - page_refs)   # BOM 有、页面没有
+    extra = sorted(page_refs - bom_refs)     # 页面有、BOM 没有
+    print(json.dumps({
+        "ok": True, "page": args.page, "bom": args.bom,
+        "page_count": len(page_refs), "bom_count": len(bom_refs),
+        "missing_on_page": missing, "extra_on_page": extra,
+        "verdict": "match" if not missing and not extra else "mismatch",
+    }, ensure_ascii=False, indent=1))
+    return 0 if not missing and not extra else 1
+
+
 def cmd_env(args) -> int:
     from .adapter import check_env
     info = check_env()
@@ -212,6 +389,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--limit", type=int, default=12)
     sp.add_argument("--min-score", type=float, default=75.0)
     sp.add_argument("--config", help="规则配置文件（JSON）")
+    sp.add_argument("--other-nets", help="同工程其它页的网络名（JSON 数组文件），命中视为跨页网")
     sp.add_argument("--profile", help="校准后的 profile.json")
     sp.add_argument("--corridor", type=float)
     sp.add_argument("--min-gap", type=float)
@@ -249,6 +427,31 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--emit-js")
     sp.add_argument("--env", action="store_true", help="同时自检 CLI 环境")
     sp.set_defaults(func=cmd_apply)
+
+    sp = sub.add_parser("bom", help="BOM 对账：CSV 位号 vs 页面器件，发现缺件/多件")
+    sp.add_argument("--page", required=True, help="页 .esch2")
+    sp.add_argument("--bom", required=True, help="BOM CSV（需含位号列）")
+    sp.set_defaults(func=cmd_bom)
+
+    sp = sub.add_parser("draw", help="[骨架] 绘图基元：stub / bus / relabel（详见 docs/roadmap-ace.md）")
+    sp.add_argument("action", choices=["stub", "bus", "relabel", "merge", "apply", "emit"])
+    sp.add_argument("--page", help="目标页 .esch2")
+    sp.add_argument("--pins", help="引脚列表，如 U1.1,U2.3")
+    sp.add_argument("--length", type=float, default=20.0, help="短桩长度（默认 20 单位）")
+    sp.add_argument("--keep", type=int, default=1, help="每个网络保留几个标签（默认 1）")
+    sp.add_argument("--radius", type=float, default=80.0, help="母线可合并半径（默认 80 单位）")
+    sp.add_argument("--out", help="把计划 JSON / JS 写到文件")
+    sp.add_argument("--project", help="工程 UUID（emit 用）")
+    sp.add_argument("--schematic", help="原理图名（emit 用）")
+    sp.add_argument("--page-name", dest="page_name", help="图页名（emit 用）")
+    sp.add_argument("--ops", dest="ops_file", help="apply 用：计划 JSON")
+    sp.add_argument("--min-score", type=float, default=94.0, help="apply 预演用的通过分")
+    sp.add_argument("--pages", help="merge 用：逗号分隔的多页 .esch2")
+    sp.add_argument("--page-size", default="1170x825", help="合并目标页尺寸（默认 A4 1170x825）")
+    sp.add_argument("--gap", type=float, default=20.0, help="模块间距")
+    sp.add_argument("--cols", type=int, default=2, help="每行摆几个 datasheet")
+    sp.add_argument("--dry-run", action="store_true", help="只打印将执行的改动，不落盘")
+    sp.set_defaults(func=cmd_draw)
 
     sp = sub.add_parser("env", help="自检嘉立创EDA CLI 环境")
     sp.set_defaults(func=cmd_env)

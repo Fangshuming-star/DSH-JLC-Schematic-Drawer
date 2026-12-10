@@ -177,6 +177,24 @@ AGENTS.md            AI 必须遵守的核查闭环
 RELEASE.md           发版与上市场步骤
 ```
 
+## 绘图基元（schopt draw）
+
+只出计划，不写 EDA；落图由 EDA CLI 执行后必须 verify。
+
+| 命令 | 作用 |
+| --- | --- |
+| `draw stub --page P --pins U1.1,U2.3 [--length 20]` | 按引脚朝外方向补短桩+标签 |
+| `draw relabel --page P [--keep 1] [--out plan.json]` | 删冗余标签+正交实线接回同网 |
+| `draw bus --page P [--radius 80]` | 母线合并（同网标签相距 >80 不生成，属预期） |
+| `draw merge --pages A,B --page-size 1170x825 [--gap 20]` | 多页合页平移计划（含重叠/溢出预测） |
+| `draw apply --page P --ops plan.json` | **离线预演**：改前/改后分数与 delta |
+| `draw emit --ops plan.json --project <uuid> --schematic <名> --page-name <名> --out apply.js` | 生成 EDA 落图 JS |
+
+> 注意：`invoke` 的代码片段里拿不到 `sch_*` 写接口（实测），`emit` 产物需在**已注册扩展函数**内执行；
+> 未在真实工程验证前，请只在备份工程上试。
+
+另：`schopt bom --page P --bom xlsx.csv` 做 BOM 位号与页面器件对账（缺件/多件）。
+
 ## 引擎 CLI
 
 ```bash

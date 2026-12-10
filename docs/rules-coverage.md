@@ -15,8 +15,13 @@
 | 8 | 每页必须在对应有 PCB 的图页下绘制 | 无（需工程级解析 board↔sheet 关系） | ❌ 缺口 |
 | 9 | 不得靠删器件/删线凑分 | `S-LABEL-ONLY-PAGE`（导线过少）、`S-DUPLICATE-REF`、`H-COMP-OVERLAP` | ⚠️ 部分 |
 | 10 | 分科目达标才算过 | `subjects` 六科：连通/正交/穿体压叠/标签/走线/布局 | ✅ |
+| 11 | 同页多 datasheet 合页 | 网络跨 ≥2 模块允许 1 个标签；`S-MODULE-GAP` 模块留白 <10 报出 | ✅ |
+| 12 | 标签"该共用才共用" | `S-NET-LABEL-EXCESS` 只罚 80 单位内可合并处，电源网罚分 ×0.5 | ✅ |
 
 ## 已知缺口（如实登记）
+
+- **E 基元只出计划**：`draw stub/relabel/bus/merge` 不写 EDA，需由 EDA CLI 执行 ops。
+- **`draw merge` 只算平移**：不检测合并后新产生的导线交叉/标签重叠，需落图后 verify。
 
 1. **图页是否挂在 board 下**：需要读工程树（board ↔ sheet 绑定），当前 manifest 没有该信息。
 2. **文字倒置 / 镜像**：EDA 渲染会归一化文字方向；真正的倒置来自镜像标签或字体异常，需按渲染几何反推，暂未实现。

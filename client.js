@@ -14,6 +14,20 @@ window.__ModuleLoader__.load({
     const PRESETS = [{ label: '草稿', value: 85 }, { label: '送审', value: 92 }, { label: '投板', value: 95 }];
 
 
+    class ErrorBoundary extends React.Component {
+      constructor(props) { super(props); this.state = { error: null }; }
+      static getDerivedStateFromError(error) { return { error }; }
+      render() {
+        if (this.state.error) {
+          return h('div', { style: { padding: 16, fontSize: 12, lineHeight: 1.6 } },
+            h('div', { style: { color: '#b3261e', fontWeight: 700, marginBottom: 6 } }, '面板渲染出错'),
+            h('pre', { style: { whiteSpace: 'pre-wrap' } }, String(this.state.error && this.state.error.stack || this.state.error)),
+            h('button', { style: { marginTop: 8 }, onClick: () => this.setState({ error: null }) }, '重试'));
+        }
+        return this.props.children;
+      }
+    }
+
     const I18N = {
       '嘉立创原理图核查': 'JLC schematic review',
       '通过分': 'Pass score',
@@ -426,6 +440,7 @@ window.__ModuleLoader__.load({
             (!state?.gate?.locked)
               ? chip('判据未锁定', '#8a6d00')
               : (state.gate.ok ? chip('判据已锁定', '#2e7d32') : chip('判据被改动', '#b3261e')),
+            state?.judgeVersion ? chip(`判据 v${state.judgeVersion}`, '#6b7280') : null,
             state?.progress
               ? chip(
                 `页达标 ${state.progress.passed}/${state.progress.total}`
@@ -751,6 +766,20 @@ window.__ModuleLoader__.load({
               style: { ...btn, marginTop: 8 },
               onClick: () => void patch({ rules: {} }),
             }, '恢复默认'),
+            (Array.isArray(state?.judgeHistory) ? state.judgeHistory.filter((x) => x && x.hash) : []).length
+              ? h('div', { style: { marginTop: 8 } },
+                h('div', { style: { ...cardHint, marginBottom: 4 } }, '判据历史（最近 5 次锁定）'),
+                ...state.judgeHistory.filter((x) => x && x.hash).map((it, i) => h('div', {
+                  key: it.hash + it.at,
+                  style: { display: 'flex', gap: 8, fontSize: 12, padding: '2px 0',
+                    opacity: i === 0 ? 1 : 0.65 },
+                },
+                  h('code', null, it.hash),
+                  h('span', { style: { flex: 1 } }, new Date(it.at).toLocaleString()),
+                  h('span', null, `阈值 ${it.threshold}`),
+                  i === 0 ? chip('当前', '#2e7d32') : null,
+                )))
+              : null,
           ),
           h('div', { style: { ...row, gap: 8 } },
             h('input', {
@@ -979,7 +1008,7 @@ window.__ModuleLoader__.load({
           }, TodoDock));
         } catch { /* ignore */ }
         try {
-          ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'jlc-schematic-drawer' }, Panel));
+          ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'jlc-schematic-drawer' }, () => h(ErrorBoundary, null, h(Panel))));
         } catch { /* ignore */ }
       },
     };

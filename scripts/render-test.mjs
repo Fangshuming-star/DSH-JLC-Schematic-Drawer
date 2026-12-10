@@ -7,6 +7,7 @@ if (!FILE) throw new Error('need CLIENT_JS');
 
 const hooks = [];
 const React = {
+  Component: class { constructor(props) { this.props = props; this.state = {}; } setState(next) { this.state = { ...this.state, ...(next || {}) }; } },
   createElement: (type, props, ...children) => ({ type, props, children }),
   useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
   useEffect: (fn) => { hooks.push(fn); },

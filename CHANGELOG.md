@@ -1,5 +1,84 @@
 # Changelog
 
+## 0.25.0
+
+- README 增补绘图基元与 BOM 对账说明；记录 invoke 代码片段取不到 sch_* 写接口的实测结论。
+- 阶段收尾：E 基元 / 判据锁 / 分科 / 待办 / 面板 / 看门狗 / BOM 对账 全部就绪。
+
+## 0.24.1
+
+- 修复面板崩溃（`h is not a function`）：判据历史的 map 回调参数名与 createElement 别名 `h` 冲突，已改名。
+- 错误边界生效：崩溃时显示错误栈而不是空白（本次即由它定位）。
+
+## 0.24.0
+
+- 面板加错误边界：渲染异常时显示错误栈与“重试”，不再整块空白。
+- 判据历史渲染加防御：过滤缺 hash 的脏数据，避免旧 state 结构导致崩溃。
+- 渲染冒烟脚本补 React.Component 替身。
+
+## 0.23.0
+
+- `draw bus` 改为双轴聚类：同时尝试按 y（横排）和按 x（竖排）分组，取能合并更多的那一轴；仍受 share_radius 限制。
+- 新增 `schopt bom --page P --bom x.csv`：BOM 位号与页面器件对账，输出 missing_on_page / extra_on_page（防删件凑分）。
+- 说明：SCH12 的 MOTOR_NFAULT 三个标签相距 300+，按规则不再生成母线（预期）。
+
+## 0.22.0
+
+- 面板：判据历史改为列表（hash / 时间 / 阈值 / 当前标记），不再挤成一行。
+- 新增 `tools/watchdog.bat` 与 `docs/watchdog-schedule.md`：Windows 任务计划注册命令、退出码含义、停止方式。
+- `draw merge` 已有 overlaps 预测；`draw bus` 支持横/纵母线（多行分段仍未做，按 80 单位半径跳过远端）。
+
+## 0.21.0
+
+- `draw merge` 增加摆放后包围盒重叠预测（`overlaps`），不再只报溢出。
+- `draw bus` 按网络整体朝向（横/纵）选母线；超过 share_radius 的支线跳过并说明原因（距远就该留标签）。
+- 说明：按新规则，标签间距 >80 的网络不再输出母线计划，这是预期行为。
+
+## 0.20.0
+
+- E 收尾：`draw emit --ops plan.json --project <uuid> --schematic <名> --page-name <名> --out apply.js`
+  把计划编译成嘉立创 EDA CLI 可执行 JS（wire.add / removeNetLabel / addNetLabel + waitForPersistReady）。
+- 落图链路打通：基元 → 计划 → 离线预演 → emit JS → EDA invoke → verify 复验。
+- emit 生成的脚本会统计 wires/labelsAdded/labelsRemoved/errors，失败逐条回传。
+
+## 0.19.0
+
+- E 收口：`draw apply --page P --ops plan.json` 离线预演 —— 把 wires/label 删除应用到 manifest 副本，重算网表后给出改前/改后分数与 delta，无需写 EDA。
+- 实测 SCH12：relabel 计划预演 49.9 → 58.7（+8.8，16 线/删 16 标）。
+- 修复 relabel 计划删除键（delete_label 单数）未被预演识别的问题。
+
+## 0.18.0
+
+- E4：`draw merge --page-size 1170x825 --pages A.esch2,B.esch2 --gap 20 --cols 2` 生成合页平移计划（含溢出提示）。
+- 文档：rules-coverage 增补“同页多 datasheet”与“标签该共用才共用”，并登记 E 只出计划、merge 不检交叉两个缺口。
+
+## 0.17.0
+
+- 标签罚分改为「只罚可共用却没共用」：同网锚点曼哈顿距离 ≤ share_radius(80) 才算可合并；远距离标签不罚。
+- 电源/地网络罚分折扣 power_excess_factor=0.5：鼓励共用，但不强制压到 1 个。
+- E3：`draw bus --page P [--radius 80]` 生成母线合并计划（母线 + 支线 + 需删标签 + 保留标签），自动避开穿体/重合。
+
+## 0.16.0
+
+- E2：`schopt draw relabel --page P [--keep 1] [--out ops.json]` 已实现：
+  找出每网多余标签，规划“删标签 + 正交实线接到同网引脚/导线”的操作；自动避开穿体与共线重合。
+- 标签锚点支持“挂在导线上”的常见情形；锚点既不落在导线也不落在引脚上的，明确跳过并给原因。
+- 只输出计划（dry-run），不写 EDA；改完必须 verify。
+
+## 0.15.0
+
+- 同页多 datasheet：网络的模块跨度 ≥2 时视为跨 datasheet，必须保留 1 个标签（不再按本地网清零）。
+- 新增 `S-MODULE-GAP`：同页多个功能岛之间留白 < 10 单位即提示（合页时防重叠）。
+- E：`schopt draw stub --page P --pins U1.1,U2.3` 已实现（输出 wire+label 计划，默认 dry-run）；bus/relabel 仍为未实现骨架。
+- `_draw_stub` 用引脚朝外方向计算短桩端点，改完立即 verify。
+
+## 0.14.0
+
+- 跨页网络自动识别：扫描同目录其它页的 NET 标签，出现在 ≥2 页的网络自动按“允许 1 个标签”计，无需手填白名单（global_nets 仍可强制指定）。
+- A：判据版本（`judgeVersion`）与最近 5 次锁定历史，面板显示；verify 返回 judgeVersion。
+- C：`tools/teamplan.py`（按目录切分多 Agent 任务）+ `tools/schlock.sh`（写锁）。
+- E：`schopt draw` 骨架（stub/bus/relabel），未实现时明确返回 not_implemented，避免误用。
+
 ## 0.13.2
 
 - `complete` 增加 stale=0 条件：存在旧判据记录时不算完成。

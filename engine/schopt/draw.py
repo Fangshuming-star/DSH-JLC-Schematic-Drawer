@@ -1,0 +1,262 @@
+"""绘图基元：relabel（删冗余标签 + 用正交实线接回同网）。
+
+只做计划，不写 EDA。输出 ops 供 EDA CLI 执行。
+"""
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from typing import Any
+
+from .geometry import point_on_segment, polyline_segments, segment_rect_penetration
+from .model import Manifest
+from .easyeda import _nonpart
+
+
+def _seg_bad(seg, bodies, owner_ids, existing) -> str | None:
+    (x1, y1), (x2, y2) = seg
+    if abs(x1 - x2) > 0.6 and abs(y1 - y2) > 0.6:
+        return "斜线"
+    for c, r in bodies:
+        if c.id in owner_ids:
+            continue
+        if segment_rect_penetration(seg, r, tol=0.5) > 0.5:
+            return f"穿 {c.ref}"
+    for s in existing:
+        (a1, b1), (a2, b2) = s
+        if abs(y1 - y2) <= 0.6 and abs(a1 - b1) <= 0.6 and abs(y1 - a1) <= 0.6:
+            lo = max(min(x1, x2), min(a1, b1))
+            hi = min(max(x1, x2), max(a1, b1))
+            if hi - lo > 1:
+                return "与已有线重合"
+        elif abs(x1 - x2) <= 0.6 and abs(a1 - b1) <= 0.6 and abs(x1 - a1) <= 0.6:
+            lo = max(min(y1, y2), min(a1, b1))
+            hi = min(max(y1, y2), max(a1, b1))
+            if hi - lo > 1:
+                return "与已有线重合"
+    return None
+
+
+def _orth(src, dst, first_horizontal: bool):
+    (x1, y1), (x2, y2) = src, dst
+    if abs(x1 - x2) < 0.6 or abs(y1 - y2) < 0.6:
+        return [src, dst]
+    mid = (x2, y1) if first_horizontal else (x1, y2)
+    return [src, mid, dst]
+
+
+def plan_relabel(man: Manifest, keep_per_net: int = 1, limit: int = 40) -> dict[str, Any]:
+    by_net: dict[str, list] = defaultdict(list)
+    for l in man.labels:
+        if l.net:
+            by_net[l.net].append(l)
+    pins_by_net: dict[str, list] = defaultdict(list)
+    for c in man.components:
+        if _nonpart(c):
+            continue
+        for p in c.pins:
+            if p.net:
+                pins_by_net[p.net].append((c, p))
+
+    bodies = [(c, c.body) for c in man.components if c.body and not _nonpart(c)]
+    existing = [s for w in man.wires for s in polyline_segments(w.points)]
+    ops: list[dict] = []
+    skipped: list[dict] = []
+
+    for net, labels in by_net.items():
+        if len(labels) <= keep_per_net:
+            continue
+        keep = labels[0]
+        pins = pins_by_net.get(net, [])
+        targets = [p.at for _, p in pins if not (abs(p.at[0] - keep.x) < 0.6 and abs(p.at[1] - keep.y) < 0.6)]
+        if not targets:
+            continue
+        for l in labels[keep_per_net:]:
+            if len(ops) >= limit:
+                break
+            src = (l.x, l.y)
+            # 标签通常挂在导线上：只要锚点落在同网导线或引脚上，删掉后补线即可保持连通
+            on_pin = any(abs(p.at[0] - src[0]) <= 1.5 and abs(p.at[1] - src[1]) <= 1.5 for _, p in pins)
+            on_wire = any(w.net == net and any(point_on_segment(src, seg, 0.6) for seg in polyline_segments(w.points))
+                          for w in man.wires)
+            if not (on_pin or on_wire):
+                skipped.append({"net": net, "label": l.id, "at": src,
+                                "reason": "标签锚点不在同网导线或引脚上，删掉会断网"})
+                continue
+            owner = set()
+            order = sorted(targets, key=lambda t: abs(t[0] - src[0]) + abs(t[1] - src[1]))
+            chosen = None
+            for t in order[:5]:
+                for first_h in (True, False):
+                    pts = _orth(src, t, first_h)
+                    bad = None
+                    for a, b in zip(pts, pts[1:]):
+                        bad = _seg_bad((a, b), bodies, owner, existing)
+                        if bad:
+                            break
+                    if not bad:
+                        chosen = (pts, t)
+                        break
+                if chosen:
+                    break
+            if not chosen:
+                skipped.append({"net": net, "label": l.id, "at": src, "reason": "找不到不穿体、不重合的正交路径"})
+                continue
+            pts, t = chosen
+            ops.append({
+                "net": net,
+                "delete_label": {"id": l.id, "at": src},
+                "wire": [list(p) for p in pts],
+                "connect_to": list(t),
+                "note": "先画 wire，再删该标签；改完立刻 verify 确认无新增悬空/穿体",
+            })
+            existing.extend([(a, b) for a, b in zip(pts, pts[1:])])
+
+    return {"ok": True, "action": "relabel", "ops": ops, "skipped": skipped,
+            "summary": f"可减标签 {len(ops)} 个，跳过 {len(skipped)} 个"}
+
+
+def plan_bus(man: Manifest, radius: float = 80.0, limit: int = 6) -> dict[str, Any]:
+    """把同网、彼此较近的标签合并成母线；按 y 聚簇，每簇一条母线。"""
+    bodies = [(c, c.body) for c in man.components if c.body and not _nonpart(c)]
+    existing = [s for w in man.wires for s in polyline_segments(w.points)]
+    by_net: dict[str, list] = defaultdict(list)
+    for l in man.labels:
+        if l.net:
+            by_net[l.net].append(l)
+    ops: list[dict] = []
+    skipped: list[dict] = []
+
+    for net, labels in by_net.items():
+        if len(labels) < 2 or len(ops) >= limit:
+            continue
+        def cluster_by(axis_key, gap):
+            ordered = sorted(labels, key=axis_key)
+            groups: list[list] = []
+            for l in ordered:
+                if groups and abs(axis_key(l) - axis_key(groups[-1][-1])) <= gap:
+                    groups[-1].append(l)
+                else:
+                    groups.append([l])
+            return [g for g in groups if len(g) >= 2]
+
+        h_groups = cluster_by(lambda l: l.y, radius)
+        v_groups = cluster_by(lambda l: l.x, radius)
+        clusters: list[list] = h_groups if len(h_groups) >= len(v_groups) else v_groups
+        force_vertical = clusters is v_groups
+        made = 0
+        for group in clusters:
+            if len(group) < 2 or len(ops) >= limit:
+                continue
+            xs = [l.x for l in group]
+            ys = [l.y for l in group]
+            horizontal = not force_vertical
+            spine_at = (sorted(ys)[len(ys) // 2] if horizontal else sorted(xs)[len(xs) // 2])
+            drops = []
+            ok = True
+            for l in group:
+                if horizontal:
+                    if abs(l.y - spine_at) < 0.6:
+                        continue
+                    if abs(l.y - spine_at) > radius:
+                        ok = False
+                        break
+                    seg = ((l.x, l.y), (l.x, spine_at))
+                    drop = [[l.x, l.y], [l.x, spine_at]]
+                else:
+                    if abs(l.x - spine_at) < 0.6:
+                        continue
+                    if abs(l.x - spine_at) > radius:
+                        ok = False
+                        break
+                    seg = ((l.x, l.y), (spine_at, l.y))
+                    drop = [[l.x, l.y], [spine_at, l.y]]
+                bad = _seg_bad(seg, bodies, set(), existing)
+                if bad:
+                    skipped.append({"net": net, "label": l.id, "reason": f"支线受阻：{bad}"})
+                    ok = False
+                    break
+                drops.append(drop)
+            if not ok:
+                continue
+            if horizontal:
+                lo, hi = min(xs), max(xs)
+                if hi - lo < 1:
+                    continue
+                spine = [[lo, spine_at], [hi, spine_at]]
+            else:
+                lo, hi = min(ys), max(ys)
+                if hi - lo < 1:
+                    continue
+                spine = [[spine_at, lo], [spine_at, hi]]
+            if _seg_bad((tuple(spine[0]), tuple(spine[1])), bodies, set(), existing):
+                skipped.append({"net": net, "reason": "母线本体受阻"})
+                continue
+            ops.append({
+                "net": net, "spine": spine, "drops": drops,
+                "keep_label": {"id": group[0].id, "at": [group[0].x, group[0].y]},
+                "delete_labels": [{"id": l.id, "at": [l.x, l.y]} for l in group[1:]],
+                "note": "先画母线+支线，再删其余标签；保留 keep_label；改完立刻 verify",
+            })
+            existing.append((tuple(spine[0]), tuple(spine[1])))
+            made += 1
+        if made == 0 and len(labels) >= 2:
+            skipped.append({"net": net, "reason": "无可用聚类（间距过大或受阻），建议保留标签"})
+
+    return {"ok": True, "action": "bus", "ops": ops, "skipped": skipped,
+            "summary": f"可合并母线 {len(ops)} 条，跳过 {len(skipped)} 处"}
+
+
+def simulate(page: str, plan: dict[str, Any], min_score: float = 94.0) -> dict[str, Any]:
+    """把 ops 预演到 manifest 上，离线预测改完后的分数（不写 EDA）。"""
+    from .cli import _manifest_from_any
+    from .easyeda import ImportConfig, _link_nets
+    from .model import Wire
+    from .verify import verify
+
+    man, _ = _manifest_from_any(page, 0, 8.0)
+    before = verify(man, None, min_score)
+
+    wires = list(man.wires)
+    labels = list(man.labels)
+    wire_net = {w.id: (w.net or "") for w in wires if w.net}
+    added = 0
+    removed = 0
+    idx = 0
+    for op in plan.get("ops", []):
+        segs = op.get("wire") or op.get("drops") or []
+        if op.get("wire"):
+            segs = [op["wire"]]
+        if op.get("spine"):
+            segs = [op["spine"]] + list(op.get("drops") or [])
+        net = op.get("net") or ""
+        for pts in segs:
+            if not pts or len(pts) < 2:
+                continue
+            idx += 1
+            w = Wire(id=f"plan{idx}", points=[(float(x), float(y)) for x, y in pts], net=net)
+            wires.append(w)
+            wire_net[w.id] = net
+            added += 1
+        dels = list(op.get("delete_labels") or [])
+        if op.get("delete_label"):
+            dels.append(op["delete_label"])
+        for d in dels:
+            before_n = len(labels)
+            labels = [l for l in labels if l.id != d["id"]]
+            if len(labels) != before_n:
+                removed += 1
+
+    man.wires = wires
+    man.labels = labels
+    man.nets = _link_nets(man.components, wires, labels, wire_net, ImportConfig())
+    after = verify(man, None, min_score)
+    return {
+        "ok": True, "action": "simulate", "page": page,
+        "before": {"score": before["score"], "hard": before["counts"]["hard"], "soft": before["counts"]["soft"]},
+        "after": {"score": after["score"], "hard": after["counts"]["hard"], "soft": after["counts"]["soft"]},
+        "delta": round(after["score"] - before["score"], 1),
+        "wires_added": added, "labels_removed": removed,
+        "verdict_after": after["verdict"],
+        "note": "离线预演，不等于 EDA 实际结果；落图后必须再 verify",
+    }

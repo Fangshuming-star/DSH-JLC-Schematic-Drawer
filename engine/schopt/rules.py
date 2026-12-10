@@ -41,7 +41,13 @@ class RulesConfig:
     overlap_tolerance: float = 1.0          # 导线共线重合判定（长度）
     label_rot_penalty_on: bool = False  # EDA 渲染会自动保持文字方向，默认关闭，避免误判
     # 跨页信号网白名单（通配符）：命中则允许保留 1 个标签，其余按本地网算 0 个
-    global_nets: list[str] = field(default_factory=list)       # 标签文字倒置检查
+    global_nets: list[str] = field(default_factory=list)
+    # 同工程其它页出现过的网络名（由调用方注入），命中即视为跨页网，允许保留 1 个标签
+    other_nets: list[str] = field(default_factory=list)
+    # 标签共用半径：同网两个锚点在此距离内才认为"可以共用标签/短导线"
+    share_radius: float = 80.0
+    # 电源/地网络的标签罚分折扣（0.5 = 只罚一半，鼓励但不强制压缩）
+    power_excess_factor: float = 0.5       # 标签文字倒置检查
     # 有意悬空（NC）的引脚模式，如 J1.3、J*.4；命中则不计未连接
     nc_patterns: list[str] = field(default_factory=list)
     check_off_page: bool = True
@@ -68,6 +74,7 @@ class RulesConfig:
         "S-NET-LABEL-EXCESS": 1.5,
         "S-LABEL-ONLY-PIN": 1.2,
         "S-WHITESPACE": 1.0,
+        "S-MODULE-GAP": 1.0,
         "S-LABEL-ONLY-PAGE": 2.0,
     })
 
@@ -937,17 +944,42 @@ def check_label_excess(man: Manifest, cfg: RulesConfig) -> list[Finding]:
     for net, n in counts.items():
         import fnmatch
         is_global = any(fnmatch.fnmatchcase(net, pat) for pat in (cfg.global_nets or []))
+        if not is_global and net in set(cfg.other_nets or []):
+            is_global = True
         pins = next((n for n in man.nets if n.name == net), None)
         pin_count = len(pins.pins) if pins else 0
+        # 同一页里跨 datasheet（多个功能岛）的网络，必须有 1 个标签
+        if pins is not None and len(set(pins.modules or [])) >= 2:
+            is_global = True
         # 电源/地、或本页 ≥3 脚的干线：保留 1 个标签；纯本地网络目标 0 个
         need = 1 if (is_global or _is_power_net(net) or pin_count >= 3) else 0
-        excess = n - need
+        # 只罚"可共用却没共用"的标签：同网锚点两两距离 <= share_radius 才算可合并
+        anchors = [(l.x, l.y) for l in man.labels if l.net == net]
+        pins_xy = []
+        for c in man.components:
+            for p in c.pins:
+                if p.net == net:
+                    pins_xy.append(p.at)
+        pts = anchors + pins_xy
+        mergeable = 0
+        for i in range(len(anchors)):
+            for j in range(len(pts)):
+                if i == 0 and j == 0:
+                    continue
+                ax, ay = anchors[i]
+                bx, by = pts[j]
+                if abs(ax - bx) + abs(ay - by) <= cfg.share_radius and (ax, ay) != (bx, by):
+                    mergeable += 1
+                    break
+        excess = max(0, min(n - need, mergeable)) if mergeable else 0
+        if _is_power_net(net):
+            excess *= cfg.power_excess_factor
         if excess <= 0:
             continue
         out.append(Finding(
             rule="S-NET-LABEL-EXCESS", severity=SOFT,
-            message=(f"网络 {net} 有 {n} 个标签；本地实连后最少只需 {need} 个，"
-                     f"还可以再减 {excess} 个"),
+            message=(f"网络 {net} 有 {n} 个标签；附近可共用的有 {mergeable} 处，"
+                     f"建议再减 {excess:.1f} 个（远距离的标签应保留）"),
             elements=[_el("net", net)],
             penalty=float(min(excess, 6)),
             suggest=["每删掉一个标签，就用一条正交实线把该引脚接到同网另一引脚",
@@ -1025,9 +1057,33 @@ def check_underdrawn(man: Manifest, cfg: RulesConfig) -> list[Finding]:
     )]
 
 
+
+def check_module_gap(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """同一页里多个 datasheet（功能岛）之间要有留白，不能贴在一起。"""
+    gap_min = max(10.0, cfg.min_comp_gap)
+    mods = [m for m in man.modules if m.rect]
+    out: list[Finding] = []
+    for i in range(len(mods)):
+        for j in range(i + 1, len(mods)):
+            a, b = mods[i].rect, mods[j].rect
+            dx = max(a.x1 - b.x2, b.x1 - a.x2, 0.0)
+            dy = max(a.y1 - b.y2, b.y1 - a.y2, 0.0)
+            gap = max(dx, dy)
+            if gap >= gap_min:
+                continue
+            out.append(Finding(
+                rule="S-MODULE-GAP", severity=SOFT,
+                message=f"功能岛 {mods[i].name} 与 {mods[j].name} 间距仅 {gap:.1f} 单位（建议 ≥ {gap_min:.0f}）",
+                elements=[_el("module", mods[i].name), _el("module", mods[j].name)],
+                suggest=["多个 datasheet 合到一页时，模块之间留 ≥10 单位空白",
+                         "按模块边界框整体平移，不要压到相邻模块"],
+            ))
+    return out
+
+
 ALL_CHECKS = ALL_CHECKS + (check_diagonal, check_wire_overlap,
                            check_label_orientation, check_label_excess,
-                           check_label_only_pin, check_whitespace, check_underdrawn)
+                           check_label_only_pin, check_whitespace, check_underdrawn, check_module_gap)
 
 
 def run_rules(man: Manifest, cfg: RulesConfig | None = None) -> list[Finding]:
