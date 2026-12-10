@@ -1,70 +1,69 @@
-# 规则表
+# 规则与科目对照表
 
-实现：`schopt/rules.py`。每条规则产出 `Finding`：
-`rule / severity / message / elements / geometry / suggest / penalty`。
+> 本表由 `schopt/*.py` + `RulesConfig.weight` + `verify.SUBJECTS` 自动生成，改规则后请重跑生成脚本。
+> 共 **36 条规则**、6 个科目。
 
-配置：`RulesConfig`（`--config` 传 JSON，或 `--profile` 用校准值）。
-默认值即下表；单位与坐标一致（10 mil）。
-
-## 硬违规（直接 FAIL）
-
-| 规则 | 判定 | 默认阈值 | 建议输出 |
+| 规则 | 级别 | 权重 | 所属科目 |
 | --- | --- | --- | --- |
-| `H-COMP-OVERLAP` | 器件符号主体（`PART.BBOX`）相交 | 重叠面积 > 1 单位² | 给出把 A 移出 B 的最小轴与位移（含 mil 换算） |
-| `H-WIRE-BODY` | 导线段穿入**其他**器件主体 | 穿入长度 > 2 单位 | 给出该段应沿哪个轴、移出到哪个范围 |
-| `H-LABEL-COMP` | 网络标签矩形被器件主体覆盖 | 覆盖 ≥ 标签面积 **25%** | 建议改朝向或平移量 |
-| `H-LABEL-LABEL` | 两个标签矩形互相覆盖 | 覆盖 ≥ 较小者面积 25% | 建议平移/合并同名标签 |
-| `H-OFF-PAGE` | 器件/标签超出图框可用区 | 距边 10 单位 | 移回或换图幅；`page_conflict=true` 时跳过 |
-| `H-DUP-REF` | 位号重复 | 出现 ≥2 次 | 重新编号（跳过 `?`/`G` 前缀） |
+| `H-COMP-OVERLAP` | 硬 | 0 | 穿体压叠 |
+| `H-CONTENT-OVERFLOW` | 硬 | 0 | 布局密度 |
+| `H-DIAGONAL` | 硬 | 0 | 正交布线 |
+| `H-DUP-REF` | 硬 | 0 | 标签规范 |
+| `H-LABEL-COMP` | 硬 | 0 | 穿体压叠 |
+| `H-LABEL-LABEL` | 硬 | 0 | 穿体压叠 |
+| `H-OFF-PAGE` | 硬 | 0 | 布局密度 |
+| `H-WIRE-BODY` | 硬 | 0 | 穿体压叠 |
+| `H-WIRE-OVERLAP` | 硬 | 0 | 穿体压叠 |
+| `H-WIRE-PIN-ROW` | 硬 | 0 | 穿体压叠 |
+| `S-BENDS` | 软 | 1.5 | 正交布线 |
+| `S-COMP-TIGHT` | 软 | 2 | 穿体压叠 |
+| `S-CROSS` | 软 | 1 | 走线质量 |
+| `S-GRID` | 软 | 1 | 正交布线 |
+| `S-LABEL-COMP` | 软（历史软名，现已恒判硬） | 1.5 | 标签规范 |
+| `S-LABEL-HEAVY` | 软 | 1 | 标签规范 |
+| `S-LABEL-LABEL` | 软（历史软名，现已恒判硬） | 1.5 | 标签规范 |
+| `S-LABEL-ONLY-PAGE` | 软 | 2 | 连通 |
+| `S-LABEL-ONLY-PIN` | 软 | 1.2 | 连通 |
+| `S-LABEL-REDUNDANT` | 软 | 1 | 标签规范 |
+| `S-LABEL-ROT` | 软 | 1 | 标签规范 |
+| `S-LABEL-WIRE` | 软 | 2 | 标签规范 |
+| `S-MISALIGNED` | 软 | 0.5 | 布局密度 |
+| `S-MODULE-GAP` | 软 | 1 | 布局密度 |
+| `S-MODULE-SPARSE` | 软 | 0.5 | 布局密度 |
+| `S-NET-LABEL-EXCESS` | 软 | 1.5 | 标签规范 |
+| `S-NET-ORPHAN` | 软 | 2 | 连通 |
+| `S-PAGE-UNBOUND` | 软 | 1 | 布局密度 |
+| `S-PARALLEL` | 软 | 1.5 | 走线质量 |
+| `S-PART-LABEL-ONLY` | 软 | 2 | 连通 |
+| `S-PIN-FLOAT` | 软 | 1 | 连通 |
+| `S-PLACEMENT-GAIN` | 软 | 0.5 | 布局密度 |
+| `S-WHITESPACE` | 软 | 1 | 布局密度 |
+| `S-WIRE-CORRIDOR` | 软 | 1 | 走线质量 |
+| `S-WIRE-DANGLING` | 软 | 2 | 连通 |
+| `S-WIRE-DUP` | 软 | 1 | 走线质量 |
 
-「标签被吃掉一大半才算错」是用户明确口径（问 4）：压边 <25% 视为估算误差，降为软违规。
+## 计分口径
 
-`S-PLACEMENT-GAIN` 与其他软规则不同：它描述的不是"画错了"，而是
-"这里本来可以更直"——报告里直接给出可执行动作，例如
-`R13 换一种摆法可少 5 个拐角：旋转 270°（相关走线拐角 6 → 约 1）`。
-估价按目标点实际几何算：直线 0 拐、单拐 1、绕障两拐 2，穿不过器件本体则不计入候选。
+- 总分：`score = 100 − 12×hard − Σ min(单规则罚分, 12)`
+- 分科目：`score = 100 − 25×hard − 6×该科目罚分`，`pass = hard==0 且 score≥60`
+- 整页通过：`hard==0` 且 `score≥阈值`（默认 94）且 **6 科全过** 且 `gate.ok==true`
+- 任何硬规则命中 → 整页 FAIL，不参与分数讨论
 
-## 软违规（扣分，汇总为可优化项）
+## 关键硬规则（用户口径）
 
-| 规则 | 判定 | 默认阈值 | 扣分 |
-| --- | --- | --- | --- |
-| `S-COMP-TIGHT` | 同模块器件主体间距过小 | < 12 单位（单引脚器件不参与） | 2.0/处 |
-| `S-WIRE-CORRIDOR` | 导线贴入主体外扩走廊 | 走廊 4 单位 | 1.0/处 |
-| `S-LABEL-COMP` / `S-LABEL-LABEL` | 标签轻微压边 | 覆盖 <25% | 1.5/处 |
-| `S-LABEL-WIRE` | 标签矩形压在导线上 | 穿入 >1 单位 | 2.0/处 |
-| `S-BENDS` | 导线/网络拐角过多 | 单线 >4；单网 >8 | 1.5 / 0.75 |
-| `S-PLACEMENT-GAIN` | 两脚器件换个摆法就能少拐角（旋转 90/180/270 或平移 ±10…±60） | 试验后拐角比现状少 ≥1，且新本体不与其它器件相撞、所连线能按直线/单拐/绕障两拐走通 | 0.5/处 |
-| `S-PARALLEL` | 平行导线过近 | 间距 <8 且重叠长 >10 | 1.5/处 |
-| `S-CROSS` | 不同网络导线交叉 | 逐条列出前 12 处；整页 >40 追加汇总 | 1.0（汇总 ×3） |
-| `S-GRID` | 导线端点不在网格上 | 偏差 >0.05；**引脚上的端点豁免** | 1.0（按比例） |
-| `S-PIN-FLOAT` | 引脚未连接 | — | 1.0/脚 |
-| `S-MISALIGNED` | 同模块内既不同列也不同排 | 容差 2 单位（中心或边对齐均算） | 0.5/器件 |
-| `S-LABEL-HEAVY` | 单网络标签过多 | ≥4 个 | 1.0/网络 |
-| `S-MODULE-SPARSE` | 功能岛主体填充率过低 | <3% | 0.5/模块 |
+| 规则 | 判定 |
+| --- | --- |
+| `H-WIRE-PIN-ROW` | 一段导线同时压过 ≥3 个引脚（沿排针/IC 引脚排穿过） |
+| `H-LABEL-COMP` | 标签与器件本体**任何**重叠 |
+| `H-LABEL-LABEL` | 两个标签**任何**重叠（导线网名文本不豁免） |
+| `H-COMP-OVERLAP` | 器件本体互相重叠 |
+| `H-WIRE-BODY` | 导线穿过器件本体 |
+| `H-WIRE-OVERLAP` | 不同网导线共线重合 |
+| `H-DIAGONAL` | 斜线 |
+| `H-CONTENT-OVERFLOW` | 内容超出声明图框 |
+| `H-OFF-PAGE` | 图元越出页面 |
 
-## 评分与判定
+## 覆盖校验
 
-```
-score = 100 − 12 × 硬违规数 − Σ_规则 min(该规则软扣分合计, 12)
-PASS  ⇔ 硬违规数 == 0 且 score ≥ --min-score（默认 75）
-```
-
-单规则封顶 12 是为了让历史图里成片的「悬空脚/交叉」不至于把分数打到 0，
-从而让不同图之间可比；报告里 `counts.penalty_by_rule` 保留原始合计。
-
-## 豁免与降级
-
-- **引脚引出**：导线端点在自身器件引脚上时不算穿体（`_wire_owner_ids` 按顶点坐标哈希匹配）；
-- **零面积符号**（GND 等线段图形）：不参与重叠/贴边，只参与连通；
-- **单引脚器件**：不参与 `S-COMP-TIGHT`（电源/地标志天然贴在引脚旁）；
-- **`page_conflict`**：声明图幅装不下实际内容时，跳过越界硬规则并在 `limits` 说明；
-- **离网格**：引脚上的端点无法吸附，直接豁免。
-
-## 新增一条规则
-
-1. 在 `rules.py` 写 `check_xxx(man, cfg)`，返回 `list[Finding]`；
-2. 阈值放 `RulesConfig`，扣分放 `weight`；
-3. 追加到 `ALL_CHECKS`；
-4. 在 `tests/test_rules.py` 加一个正例 + 一个反例（反例最重要：确认不会误伤）。
-
-规则 id 命名：硬 `H-`，软 `S-`，后接元素与动作，便于上游 AI 按 id 建策略。
+- 未挂科目的规则：无
+- 由 `tests/test_hard_overlaps.py::SubjectCoverageTest` 强制校验（漏挂/重复挂即失败）。
