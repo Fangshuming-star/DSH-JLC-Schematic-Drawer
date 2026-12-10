@@ -397,6 +397,12 @@ window.__ModuleLoader__.load({
             ),
             selected ? chip(selected.hard === 0 && selected.score >= threshold ? 'PASS' : 'FAIL',
               selected.hard === 0 && selected.score >= threshold ? '#2e7d32' : '#b3261e') : chip('未审核', '#6b7280'),
+            (!state?.gate?.locked)
+              ? chip('判据未锁定', '#8a6d00')
+              : (state.gate.ok ? chip('判据已锁定', '#2e7d32') : chip('判据被改动', '#b3261e')),
+            state?.progress
+              ? chip(`页达标 ${state.progress.passed}/${state.progress.total}`, state.progress.remaining.length ? '#8a6d00' : '#2e7d32')
+              : null,
             h('div', { style: { flex: 1 } }),
             h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 } },
               h('label', { style: { ...row, gap: 8 } },
@@ -411,6 +417,24 @@ window.__ModuleLoader__.load({
             ),
           ),
           selected ? meter(selected.score, threshold) : null,
+          h('div', { style: { ...row, gap: 8, marginTop: 8 } },
+            h('button', {
+              style: btn,
+              onClick: async () => {
+                const next = await post('/lock', { action: 'lock' });
+                if (next?.ok) setState((prev) => (prev ? { ...prev, gate: next.gate } : prev));
+              },
+            }, state?.gate?.locked ? '按当前判据重新锁定' : '锁定当前判据'),
+            h('button', {
+              style: btn,
+              disabled: !state?.gate?.locked,
+              onClick: async () => {
+                const next = await post('/lock', { action: 'clear' });
+                if (next?.ok) setState((prev) => (prev ? { ...prev, gate: next.gate } : prev));
+              },
+            }, '解除锁定'),
+            h('span', { style: cardHint }, '锁定后，引擎/阈值/NC 任一被改，分数都不予认可'),
+          ),
           h('div', { style: { ...row, gap: 6, marginTop: 10 } },
             h('span', { style: cardHint }, '档位：'),
             PRESETS.map((p) => h('button', {
@@ -501,6 +525,12 @@ window.__ModuleLoader__.load({
           h(LineChart, { points: buildSeries(pageHistory, { mode: 'runs', windowN: 0 }), threshold }),
           h(ColumnChart, { points: buildSeries(pageHistory, { mode: 'runs', windowN: 0 }), threshold, height: 72 }),
         ) : null,
+
+        state?.gate?.locked && !state.gate.ok
+          ? h('div', { style: { ...card, borderColor: '#b3261e' } },
+            h('div', { style: { color: '#b3261e', fontWeight: 650 } }, '判据被改动'),
+            h('div', { style: cardHint }, '当前引擎文件 / 阈值 / NC 配置与锁定值不一致，本次分数不予认可；请核对后点「按当前判据重新锁定」。'))
+          : null,
 
         /* ── 本轮结果 ── */
         h('div', { style: card },

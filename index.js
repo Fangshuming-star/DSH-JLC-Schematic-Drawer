@@ -8,6 +8,7 @@
  *  - expose the same operation to the Agent as a tool, so the AI can verify and
  *    self-correct a schematic it just drew.
  */
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -138,7 +139,14 @@ function runVerify(inputPath, state) {
     threshold: state.threshold,
     passed: (counts.hard ?? 1) === 0 && (report.score ?? 0) >= state.threshold,
   };
-  return { ok: true, last };
+  const gate = gateStatus(state);
+  last.locked = gate.locked;
+  last.gateOk = gate.ok;
+  if (gate.locked && !gate.ok) {
+    last.tampered = true;
+    last.passed = false;
+  }
+  return { ok: true, last, gate };
 }
 
 
@@ -180,6 +188,49 @@ function absorbTodos(state, last) {
   return fresh.filter((t) => !t.done).length;
 }
 
+
+const GATE_FILES = ['schopt/rules.py', 'schopt/verify.py', 'schopt/easyeda.py', 'schopt/model.py'];
+
+/** 判据指纹：引擎关键文件 + 阈值 + NC 配置；任何一项被改，指纹就变。 */
+function gateHash(state) {
+  const h = createHash('sha256');
+  for (const rel of GATE_FILES) {
+    try {
+      h.update(rel);
+      h.update(readFileSync(join(ENGINE_DIR, rel)));
+    } catch {
+      h.update(`${rel}:missing`);
+    }
+  }
+  h.update(JSON.stringify({ threshold: state.threshold, ncPins: state.ncPins || '' }));
+  return h.digest('hex');
+}
+
+function gateLockFile() {
+  return join(workDir(), 'gate.lock');
+}
+
+function readGateLock() {
+  try {
+    return JSON.parse(readFileSync(gateLockFile(), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function writeGateLock(lock) {
+  mkdirSync(workDir(), { recursive: true });
+  writeFileSync(gateLockFile(), JSON.stringify(lock, null, 2), 'utf8');
+}
+
+/** 当前判据是否与锁定值一致；未锁定时返回 locked:false。 */
+function gateStatus(state) {
+  const lock = readGateLock();
+  const actual = gateHash(state);
+  if (!lock) return { locked: false, ok: false, actual };
+  return { locked: true, ok: lock.hash === actual, actual, lockedAt: lock.at, lockedHash: lock.hash };
+}
+
 function pruneHistory(state) {
   const runs = join(workDir(), 'runs');
   const keep = new Set(state.history.map((h) => h.id));
@@ -191,6 +242,33 @@ function pruneHistory(state) {
   } catch {
     /* 清理失败不影响主流程 */
   }
+}
+
+function progressOf(state) {
+  const byPath = new Map();
+  for (const h of state.history) {
+    const cur = byPath.get(h.path);
+    if (!cur || new Date(h.at) > new Date(cur.at)) byPath.set(h.path, h);
+  }
+  const pages = [...byPath.values()].map((h) => ({
+    path: h.path, file: h.file, score: h.score, hard: h.hard,
+    threshold: h.threshold, passed: h.hard === 0 && h.score >= state.threshold, at: h.at,
+  }));
+  const passed = pages.filter((p) => p.passed).length;
+  return { total: pages.length, passed, remaining: pages.filter((p) => !p.passed), pages };
+}
+
+function markDone(state) {
+  const prog = progressOf(state);
+  const file = join(workDir(), 'gate.done');
+  try {
+    if (prog.total > 0 && prog.remaining.length === 0) {
+      writeFileSync(file, JSON.stringify({ at: new Date().toISOString(), threshold: state.threshold, pages: prog.total }, null, 2), 'utf8');
+    } else if (existsSync(file)) {
+      unlinkSync(file);
+    }
+  } catch { /* 标记失败不影响主流程 */ }
+  return prog;
 }
 
 function historyEntry(last) {
@@ -220,6 +298,8 @@ export function apply(ctx) {
         todos: current.todos,
         autoTodo: current.autoTodo,
         ui: current.ui,
+        gate: gateStatus(current),
+        progress: progressOf(current),
         ncPins: current.ncPins,
         lang: current.lang,
         previewUrl: current.last ? `${ROUTE}/preview.svg?id=${current.last.id}` : null,
@@ -264,7 +344,11 @@ export function apply(ctx) {
       const addedTodos = absorbTodos(current, result.last);
       saveState(current);
       pruneHistory(current);
-      return json(200, { ok: true, todosAdded: addedTodos, ...current, previewUrl: `${ROUTE}/preview.svg?id=${result.last.id}` });
+      const prog = markDone(current);
+      return json(200, {
+        ok: true, todosAdded: addedTodos, gate: result.gate, progress: prog,
+        ...current, previewUrl: `${ROUTE}/preview.svg?id=${result.last.id}`,
+      });
     }, 'jlc-sch: verify route');
 
     add(`${ROUTE}/preview.svg`, ['GET'], async (request) => {
@@ -334,6 +418,19 @@ export function apply(ctx) {
       saveState(current);
       return json(200, { ok: true, todos: current.todos });
     }, 'jlc-sch: todo clear route');
+
+    add(`${ROUTE}/lock`, ['POST'], async (request) => {
+      let body = {};
+      try { body = JSON.parse(await request.text()); } catch { body = {}; }
+      const current = loadState();
+      if (body.action === 'clear') {
+        try { unlinkSync(gateLockFile()); } catch { /* 已不存在 */ }
+        return json(200, { ok: true, gate: gateStatus(current) });
+      }
+      const lock = { hash: gateHash(current), at: new Date().toISOString(), threshold: current.threshold, ncPins: current.ncPins || '' };
+      writeGateLock(lock);
+      return json(200, { ok: true, gate: gateStatus(current) });
+    }, 'jlc-sch: lock route');
 
     add(`${ROUTE}/export.csv`, ['GET'], async () => {
       const current = loadState();
@@ -429,9 +526,12 @@ export function apply(ctx) {
         const addedTodos = absorbTodos(current, result.last);
         saveState(current);
         pruneHistory(current);
+        const prog = markDone(current);
         return {
           ok: true,
           todosAdded: addedTodos,
+          gate: result.gate,
+          progress: { total: prog.total, passed: prog.passed, remaining: prog.remaining.map((p) => p.file) },
           verdict: result.last.verdict,
           score: result.last.score,
           threshold: result.last.threshold,
