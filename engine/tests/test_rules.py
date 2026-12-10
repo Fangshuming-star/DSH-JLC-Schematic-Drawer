@@ -132,7 +132,7 @@ class LabelTest(unittest.TestCase):
         self.assertEqual(found[0].rule, "H-LABEL-COMP")
         self.assertEqual(found[0].severity, "hard")
 
-    def test_label_small_overlap_is_soft(self):
+    def test_label_small_overlap_is_hard(self):
         # 标签 1000 单位²，与主体只压了 100 单位²（10%）
         man = manifest(
             components=[comp("u", "U1", (100, 0, 110, 10))],
@@ -141,8 +141,8 @@ class LabelTest(unittest.TestCase):
         )
         found = [f for f in run_rules(man) if f.rule.startswith(("H-LABEL", "S-LABEL"))]
         self.assertTrue(found)
-        self.assertEqual(found[0].rule, "S-LABEL-COMP")
-        self.assertEqual(found[0].severity, "soft")
+        self.assertEqual(found[0].rule, "H-LABEL-COMP")
+        self.assertEqual(found[0].severity, "hard")
 
     def test_label_label_overlap(self):
         man = manifest(labels=[

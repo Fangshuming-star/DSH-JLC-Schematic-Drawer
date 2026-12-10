@@ -80,6 +80,7 @@ class RulesConfig:
         "S-MODULE-GAP": 1.0,
         "S-WIRE-DANGLING": 2.0,
         "S-NET-ORPHAN": 2.0,
+        "S-PART-LABEL-ONLY": 2.0,
         "S-LABEL-ONLY-PAGE": 2.0,
         "S-PAGE-UNBOUND": 1.0,
     })
@@ -304,8 +305,7 @@ def check_label_overlap(man: Manifest, cfg: RulesConfig) -> list[Finding]:
             ratio = area / max(rl.area, 1e-6)
             # 用户口径：标签「全部或一大半」被主体包住才是硬错；轻微压边按估算误差处理
             # 导线网名文本是 EDA 自动摆放的，只计软违规
-            severity = SOFT if l.kind == "wire_name" else (
-                HARD if ratio >= cfg.label_hard_ratio else SOFT)
+            severity = HARD   # 用户口径：任何重叠都是硬错
             axis, delta = _mtv_with_sign(rl, rb)
             out.append(Finding(
                 rule="H-LABEL-COMP" if severity == HARD else "S-LABEL-COMP",
@@ -329,8 +329,7 @@ def check_label_overlap(man: Manifest, cfg: RulesConfig) -> list[Finding]:
             if area <= cfg.label_overlap_tolerance:
                 continue
             ratio = area / max(min(ra.area, rb.area), 1e-6)
-            severity = SOFT if "wire_name" in (a.kind, b.kind) else (
-                HARD if ratio >= cfg.label_hard_ratio else SOFT)
+            severity = HARD   # 用户口径：任何重叠都是硬错
             axis, delta = _mtv_with_sign(ra, rb)
             out.append(Finding(
                 rule="H-LABEL-LABEL" if severity == HARD else "S-LABEL-LABEL",
@@ -1220,11 +1219,56 @@ def check_net_orphan(man: Manifest, cfg: RulesConfig) -> list[Finding]:
     return out
 
 
+
+def check_wire_pin_row(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """导线沿一排引脚穿过：一段导线同时压过 >=3 个引脚即为硬错（ESP12S/排针那种）。"""
+    from .geometry import point_on_segment, polyline_segments
+    pins = [(c.ref, p.number, p.at) for c in man.components if not _nonpart(c) for p in c.pins]
+    out: list[Finding] = []
+    for w in man.wires:
+        for seg in polyline_segments(w.points):
+            hit = [x for x in pins if point_on_segment(x[2], seg, 0.6)]
+            if len(hit) < 3:
+                continue
+            out.append(Finding(
+                rule="H-WIRE-PIN-ROW", severity=HARD,
+                message=(f"导线 {w.id} 沿一排引脚穿过，压过 {len(hit)} 个引脚"
+                         f"（{hit[0][0]}.{hit[0][1]} … {hit[-1][0]}.{hit[-1][1]}）"),
+                elements=[_el("wire", w.id, net=w.net)],
+                geometry={"points": [list(p) for p in seg], "pins": len(hit)},
+                suggest=["把整排引脚的导线拆成每脚一段短桩", "改用网络标签，避免沿引脚排走线"],
+            ))
+    return out
+
+
+def check_part_label_only(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """电阻/电容这类两端器件：两脚都只挂标签、一根导线都没有 → 软违规。"""
+    out: list[Finding] = []
+    labels = [(l.x, l.y) for l in man.labels]
+    for c in man.components:
+        if _nonpart(c) or len(c.pins) < 2:
+            continue
+        if any(p.connected for p in c.pins):
+            continue
+        covered = sum(1 for p in c.pins
+                      if any(abs(p.at[0] - lx) <= 8.0 and abs(p.at[1] - ly) <= 8.0 for lx, ly in labels))
+        if covered < len(c.pins):
+            continue
+        out.append(Finding(
+            rule="S-PART-LABEL-ONLY", severity=SOFT,
+            message=f"{c.ref} 的 {len(c.pins)} 个引脚全靠标签连接，没有任何导线",
+            elements=[_comp_el(c)],
+            suggest=["至少一端用导线连到相邻器件或电源网络",
+                     "两个元件并排时优先用导线短接，标签留给跨模块网络"],
+            penalty=cfg.weight["S-PART-LABEL-ONLY"],
+        ))
+    return out
+
 ALL_CHECKS = ALL_CHECKS + (check_diagonal, check_wire_overlap,
                            check_label_orientation, check_label_excess,
                            check_label_only_pin, check_whitespace, check_underdrawn, check_module_gap,
                            check_wire_dangling, check_page_overflow, check_net_orphan,
-                           check_page_unbound)
+                           check_page_unbound, check_wire_pin_row, check_part_label_only)
 
 
 def run_rules(man: Manifest, cfg: RulesConfig | None = None) -> list[Finding]:

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.35.0（判据加严，旧分全部作废）
+
+- **科目覆盖补齐**：6 个科目现在覆盖**全部规则**（新增 `tests/test_hard_overlaps.py::SubjectCoverageTest`
+  断言「每条规则恰好属于一个科目」，规则漏挂会直接测试失败）。
+- **所有重叠改为硬性**：`H-LABEL-COMP` / `H-LABEL-LABEL` 不再按占比降级、也不再豁免导线网名文本。
+- **新增 `H-WIRE-PIN-ROW`（硬）**：一段导线同时压过 ≥3 个引脚即判「沿引脚排穿过」——
+  正是 ESP12S / 排针那类问题。实测 RevE 17 页命中 **27 处**。
+- **新增 `S-PART-LABEL-ONLY`（软，权重 2.0）**：两端器件两脚全靠标签、一根导线都没有。
+- 测试 100 → **105 条**。
+- 已知缺口：legacy 规划器仍会产生 `H-WIRE-PIN-ROW`（已登记在 test_planner 的已知缺口集合）。
+
 ## 0.34.0
 
 - **找到并接上删除导线的真接口**：`eda.sch_SourcePrimitiveWire.remove({identity, primitiveId})`（`doc api --class-name` 查出方法表：`add` / `remove` / `removePinWires`；之前试的 `delete` 不存在）。

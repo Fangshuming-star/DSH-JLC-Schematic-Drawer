@@ -125,16 +125,18 @@ def score(findings: list[Finding], min_score: float = 75.0,
     return round(value, 1), verdict, {k: round(v, 2) for k, v in by_rule.items()}
 
 
+# 每条规则必须恰好落在一个科目里（tests/test_subject_coverage.py 会校验不重不漏）
 SUBJECTS: dict[str, set[str]] = {
-    "connectivity": {"S-PIN-FLOAT"},
-    "orthogonal": {"H-DIAGONAL"},
-    "penetration": {"H-WIRE-BODY", "H-COMP-OVERLAP", "S-COMP-TIGHT"},
+    "connectivity": {"S-PIN-FLOAT", "S-WIRE-DANGLING", "S-NET-ORPHAN",
+                     "S-LABEL-ONLY-PIN", "S-LABEL-ONLY-PAGE", "S-PART-LABEL-ONLY"},
+    "orthogonal": {"H-DIAGONAL", "S-BENDS", "S-GRID"},
+    "penetration": {"H-WIRE-BODY", "H-COMP-OVERLAP", "H-LABEL-COMP", "H-LABEL-LABEL",
+                    "H-WIRE-OVERLAP", "H-WIRE-PIN-ROW", "S-COMP-TIGHT"},
     "labels": {"S-LABEL-COMP", "S-LABEL-LABEL", "S-LABEL-HEAVY", "S-LABEL-REDUNDANT",
-               "S-LABEL-WIRE", "S-NET-LABEL-EXCESS", "S-LABEL-ROT", "S-LABEL-ONLY-PIN"},
-    "routing": {"H-WIRE-OVERLAP", "S-WIRE-DUP", "S-CROSS", "S-PARALLEL",
-                "S-WIRE-CORRIDOR", "S-BENDS", "S-GRID"},
-    "layout": {"S-MODULE-SPARSE", "S-PLACEMENT-GAIN", "S-MISALIGNED",
-               "S-WHITESPACE", "S-LABEL-ONLY-PAGE", "S-COMP-TIGHT"},
+               "S-LABEL-WIRE", "S-NET-LABEL-EXCESS", "S-LABEL-ROT", "H-DUP-REF"},
+    "routing": {"S-WIRE-DUP", "S-CROSS", "S-PARALLEL", "S-WIRE-CORRIDOR"},
+    "layout": {"H-OFF-PAGE", "H-CONTENT-OVERFLOW", "S-MODULE-SPARSE", "S-PLACEMENT-GAIN",
+               "S-MISALIGNED", "S-WHITESPACE", "S-MODULE-GAP", "S-PAGE-UNBOUND"},
 }
 
 SUBJECT_LABEL = {
