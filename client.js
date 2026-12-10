@@ -171,28 +171,39 @@ window.__ModuleLoader__.load({
       return out;
     }
 
-    /** 抽稀：点太多时按桶取最大值，保留谷底形状的同时把点数压到 maxN 以内 */
-    function slim(points, maxN) {
-      const n = points.length;
-      if (!maxN || n <= maxN) return { points, slimmed: false };
-      const size = Math.ceil(n / maxN);
+    /** 分组：把若干次核查合成一根 K 线（开=组内首分，收=组内末分，高/低=组内极值） */
+    function toCandles(points, group) {
       const out = [];
-      for (let i = 0; i < n; i += size) {
-        const bucket = points.slice(i, i + size);
-        let best = bucket[0];
-        for (const p of bucket) if ((p.value || 0) > (best.value || 0)) best = p;
-        out.push({ ...best, label: bucket[0].label, full: `${bucket[0].full || bucket[0].label} ~ ${bucket[bucket.length - 1].full || bucket[bucket.length - 1].label}` });
+      for (let i = 0; i < points.length; i += group) {
+        const bucket = points.slice(i, i + group).filter((p) => !p.empty);
+        const all = points.slice(i, i + group);
+        if (!bucket.length) { out.push({ empty: true, label: all[0]?.label || '' }); continue; }
+        const vals = bucket.map((p) => p.value);
+        out.push({
+          label: bucket[0].label,
+          full: `${all[0].full || all[0].label}${all.length > 1 ? ` ~ ${all[all.length - 1].full || all[all.length - 1].label}` : ''}`,
+          open: vals[0], close: vals[vals.length - 1],
+          high: Math.max(...vals), low: Math.min(...vals), count: bucket.length,
+        });
       }
-      return { points: out, slimmed: true };
+      return out;
+    }
+
+    function maLine(candles, n) {
+      const out = [];
+      for (let i = 0; i < candles.length; i++) {
+        const win = candles.slice(Math.max(0, i - n + 1), i + 1).filter((c) => !c.empty);
+        if (win.length < Math.min(n, 2)) { out.push(null); continue; }
+        out.push(win.reduce((a, c) => a + c.close, 0) / win.length);
+      }
+      return out;
     }
 
     /** 可横向滚动的画布：内容比容器宽时可拖动/滚动 */
     function ScrollBox({ minWidth, height, children }) {
       const box = React.useRef ? React.useRef(null) : { current: null };
       const drag = React.useRef ? React.useRef({ on: false, x: 0, left: 0 }) : { current: {} };
-      const onDown = (e) => {
-        drag.current = { on: true, x: e.clientX, left: box.current ? box.current.scrollLeft : 0 };
-      };
+      const onDown = (e) => { drag.current = { on: true, x: e.clientX, left: box.current ? box.current.scrollLeft : 0 }; };
       const onMove = (e) => {
         if (!drag.current.on || !box.current) return;
         box.current.scrollLeft = drag.current.left - (e.clientX - drag.current.x);
@@ -204,63 +215,95 @@ window.__ModuleLoader__.load({
       }, h('div', { style: { minWidth: minWidth, height } }, children));
     }
 
-    /** 折线：空档断线；点太密时抽稀，可横向滚动 */
-    function LineChart({ points, threshold, height = 90, maxN = 160, boxWidth }) {
+    /** 同花顺风格 K 线：红涨绿跌 + MA5/MA10 + 通过线 + 十字光标 + 下方量柱 */
+    function KLineChart({ points, threshold, height = 130 }) {
       const n = points.length;
       if (!n) return h('div', { style: cardHint }, '还没有数据点。');
-      const { points: pts, slimmed } = slim(points, maxN);
-      const m = pts.length;
-      const width = Math.max(boxWidth || 360, m * (m > 60 ? 4 : 7));
-      const stepX = m > 1 ? (width - 10) / (m - 1) : 0;
-      const y = (v) => height - 10 - (pct(v) / 100) * (height - 20);
-      const dots = pts.map((p, i) => ({ x: 5 + i * stepX, y: y(p.value), p })).filter((d) => !d.p.empty);
-      const segs = [];
-      let cur = [];
-      pts.forEach((p, i) => {
-        if (p.empty) { if (cur.length) segs.push(cur); cur = []; return; }
-        cur.push([5 + i * stepX, y(p.value)]);
-      });
-      if (cur.length) segs.push(cur);
+      const [zoom, setZoom] = React.useState(0);
+      const [hover, setHover] = React.useState(-1);
+      const auto = Math.max(1, Math.ceil(n / 90));
+      const group = zoom > 0 ? zoom : auto;
+      const candles = toCandles(points, group);
+      const ma5 = maLine(candles, 5), ma10 = maLine(candles, 10);
+      const W = Math.max(360, candles.length * 9);
+      const H = height, padT = 8, padB = 18;
+      const volH = 34;
+      const up = '#d64541', down = '#2e9b52';        // 同花顺：红涨绿跌
+      const y = (v) => padT + (1 - pct(v) / 100) * (H - padT - padB);
+      const step = W / Math.max(candles.length, 1);
+      const cw = Math.max(2, Math.min(9, step * 0.62));
       const ty = y(threshold);
-      const r = stepX >= 6 ? 2.0 : (stepX >= 2.5 ? 1.2 : 0);
+      const hovered = hover >= 0 && hover < candles.length ? candles[hover] : null;
       return h('div', null,
-        h(ScrollBox, { minWidth: width, height },
-          h('svg', { width, height, viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': '分数趋势' },
-            h('line', { x1: 4, x2: width - 4, y1: ty, y2: ty, stroke: '#2e7d32', strokeOpacity: 0.45, strokeDasharray: '4 4', strokeWidth: 1 }),
-            segs.map((seg, i) => h('polyline', { key: i, points: seg.map(([x, yy]) => `${x.toFixed(1)},${yy.toFixed(1)}`).join(' '), fill: 'none', stroke: '#247bbf', strokeWidth: 1.6, strokeLinejoin: 'round' })),
-            r > 0 ? dots.map((d, i) => h('circle', { key: i, cx: d.x, cy: d.y, r, fill: d.p.value >= threshold ? '#2e7d32' : '#e08a00' })) : null,
+        h('div', { style: { ...row, gap: 4, marginBottom: 2 } },
+          [0, 1, 3, 5, 10].map((g) => h('button', {
+            key: g, onClick: () => setZoom(g),
+            style: { ...btn, padding: '0 6px', fontSize: 11, fontWeight: (zoom === g) ? 700 : 400,
+                     borderColor: zoom === g ? 'var(--dsh-accent-color, #247bbf)' : undefined },
+          }, g === 0 ? '自动' : `${g} 次/根`)),
+          h('span', { style: { flex: 1 } }),
+          h('span', { style: cardHint }, hovered && !hovered.empty
+            ? `${hovered.full}　开 ${hovered.open.toFixed(1)} 收 ${hovered.close.toFixed(1)} 高 ${hovered.high.toFixed(1)} 低 ${hovered.low.toFixed(1)}（${hovered.count} 次）`
+            : `共 ${candles.length} 根，${n} 次核查`),
+        ),
+        h(ScrollBox, { minWidth: W, height: H + volH + 6 },
+          h('div', { style: { position: 'relative', width: W } },
+            h('svg', { width: W, height: H, role: 'img', 'aria-label': '分数 K 线' },
+              h('line', { x1: 0, x2: W, y1: ty, y2: ty, stroke: '#2e9b52', strokeOpacity: 0.55, strokeDasharray: '4 4', strokeWidth: 1 }),
+              candles.map((c, i) => {
+                if (c.empty) return null;
+                const x = i * step + step / 2;
+                const color = c.close >= c.open ? up : down;
+                const top = y(Math.max(c.open, c.close)), bot = y(Math.min(c.open, c.close));
+                return h('g', { key: i, onMouseEnter: () => setHover(i) },
+                  h('rect', { x: x - cw / 2, y: top, width: cw, height: Math.max(1, bot - top), fill: color, opacity: 0.95 }),
+                  h('line', { x1: x, x2: x, y1: y(c.high), y2: y(c.low), stroke: color, strokeWidth: 1 }),
+                );
+              }),
+              ma5.map((v, i) => v == null ? null : [i, v]).filter(Boolean).length > 1
+                ? h('polyline', { fill: 'none', stroke: '#e0a800', strokeWidth: 1.2, opacity: 0.9,
+                    points: ma5.map((v, i) => v == null ? null : `${(i * step + step / 2).toFixed(1)},${y(v).toFixed(1)}`).filter(Boolean).join(' ') })
+                : null,
+              ma10.map((v, i) => v == null ? null : [i, v]).filter(Boolean).length > 1
+                ? h('polyline', { fill: 'none', stroke: '#7c5cd6', strokeWidth: 1.2, opacity: 0.75,
+                    points: ma10.map((v, i) => v == null ? null : `${(i * step + step / 2).toFixed(1)},${y(v).toFixed(1)}`).filter(Boolean).join(' ') })
+                : null,
+              hovered && hover >= 0 ? h('line', { x1: hover * step + step / 2, x2: hover * step + step / 2, y1: 0, y2: H, stroke: '#888', strokeDasharray: '3 3', strokeWidth: 1 }) : null,
+            ),
+            h('svg', { width: W, height: volH, role: 'img', 'aria-label': '核查次数' },
+              candles.map((c, i) => {
+                if (c.empty) return null;
+                const hh = Math.max(1, (c.count / Math.max(1, ...candles.map((x) => x.count || 0))) * (volH - 4));
+                return h('rect', { key: i, x: i * step + step / 2 - cw / 2, y: volH - hh, width: cw, height: hh,
+                                   fill: c.close >= c.open ? up : down, opacity: 0.55 });
+              }),
+            ),
           )),
-        slimmed ? h('div', { style: { ...cardHint, marginTop: 2 } }, `点太多，已按桶取最大值抽稀到 ${m} 个（横向可拖动）`) : null,
       );
     }
 
-    /** 柱状：可横向滚动；一次画满区间，空档为虚线 */
-    function ColumnChart({ points, threshold, height = 96, onPick, maxN = 200 }) {
+    /** 兼容旧调用：柱状图改为量柱图（每根 K 线的核查次数） */
+    function ColumnChart({ points, threshold, height = 96, onPick }) {
       if (!points.length) return h('div', { style: cardHint }, '还没有数据。');
-      const { points: pts, slimmed } = slim(points.map((p) => ({ ...p, value: p.empty ? 0 : p.value })), maxN);
-      const barW = 12;
-      const width = Math.max(320, pts.length * barW);
-      return h('div', null,
-        h(ScrollBox, { minWidth: width, height: height + 24 },
-          h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 2, height: height + 22, paddingTop: 6, width } },
-            pts.map((p, i) => h('div', {
-              key: i, title: `${p.full || p.label}：${Number(p.value).toFixed(1)}`,
-              onClick: () => onPick && onPick(p),
-              style: { flex: `0 0 ${barW - 2}px`, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1, cursor: onPick ? 'pointer' : 'default' },
-            },
-              h('div', {
-                style: {
-                  width: '66%', height: `${Math.max(p.empty ? 1 : 2, (pct(p.value) / 100) * height)}px`,
-                  borderRadius: '2px 2px 0 0',
-                  background: p.empty ? 'transparent' : (p.value >= threshold ? '#2e7d32' : '#e08a00'),
-                  border: p.empty ? '1px dashed currentColor' : 'none', opacity: p.empty ? 0.3 : 1,
-                },
-              }),
-              h('div', { style: { fontSize: 9, opacity: 0.5, maxWidth: barW, overflow: 'hidden', whiteSpace: 'nowrap' } }, p.label),
-            )),
+      const group = Math.max(1, Math.ceil(points.length / 90));
+      const candles = toCandles(points, group);
+      const W = Math.max(320, candles.length * 9);
+      const volH = height;
+      const up = '#d64541', down = '#2e9b52';
+      const step = W / Math.max(candles.length, 1);
+      const cw = Math.max(2, Math.min(9, step * 0.62));
+      const maxC = Math.max(1, ...candles.map((c) => c.count || 0));
+      return h(ScrollBox, { minWidth: W, height: volH + 4 },
+        h('div', { style: { display: 'flex', alignItems: 'flex-end', width: W, height: volH, gap: 0 } },
+          candles.map((c, i) => c.empty ? null : h('div', {
+            key: i, title: `${c.full}：${c.count} 次`,
+            onClick: () => onPick && onPick({ path: undefined, ...c }),
+            style: { width: step, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', alignItems: 'center', cursor: onPick ? 'pointer' : 'default' },
+          },
+            h('div', { style: { width: cw, height: Math.max(1, (c.count / maxC) * (volH - 2)),
+                                background: c.close >= c.open ? up : down, opacity: 0.6, borderRadius: '1px 1px 0 0' } }),
           )),
-        slimmed ? h('div', { style: { ...cardHint, marginTop: 2 } }, `柱数已聚合到 ${pts.length} 个（横向可拖动）`) : null,
-      );
+        ));
     }
 
     async function getState() {
@@ -610,7 +653,7 @@ window.__ModuleLoader__.load({
                 style: { ...btn, padding: '1px 8px', fontSize: 12, fontWeight: windowN === n ? 700 : 400, borderColor: windowN === n ? 'var(--dsh-accent-color, #247bbf)' : undefined },
               }, n === 0 ? '全部' : `${n} 次`)),
             ),
-          h(LineChart, { points: series, threshold }),
+          h(KLineChart, { points: series, threshold }),
           h('div', { style: { marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--dsh-border-color, rgba(127,127,127,.18))' } },
             h('div', { style: { ...row, marginBottom: 2 } },
               h('span', { style: { fontWeight: 600 } }, '柱状对比'),
@@ -637,7 +680,7 @@ window.__ModuleLoader__.load({
             h('span', null, `最近 ${pageStats.latest.toFixed(1)}`),
             chip(pageStats.best >= threshold ? '达标' : '未达标', pageStats.best >= threshold ? '#2e7d32' : '#8a6d00'),
           ),
-          h(LineChart, { points: buildSeries(pageHistory, { mode: 'runs', windowN: 0 }), threshold }),
+          h(KLineChart, { points: buildSeries(pageHistory, { mode: 'runs', windowN: 0 }), threshold }),
           h(ColumnChart, { points: buildSeries(pageHistory, { mode: 'runs', windowN: 0 }), threshold, height: 72 }),
         ) : null,
 
