@@ -79,3 +79,5 @@ curl --netrc-file _tmp_netrc -X POST --data-binary @dsh-jlc-schematic-drawer-0.1
 - 新会话里装一遍：`dsh plugin add <tgz>`，确认插件页标题/描述/图标正常；
 - 打开面板：分数、阈值、两个开关可改并持久化；
 - 让 AI 调 `jlc_schematic_verify` 跑一页真实原理图，核对返回与面板一致。
+
+> 仓内只保留最近 3 个构建产物（tgz），历史包在 `archive/tgz-history/`，避免仓库膨胀。
