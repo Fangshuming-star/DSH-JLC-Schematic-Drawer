@@ -282,28 +282,43 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /** 兼容旧调用：柱状图改为量柱图（每根 K 线的核查次数） */
+    /** 分数柱：按窗口 min/max 归一，差异才明显；低于前一根为红，反之为绿 */
     function ColumnChart({ points, threshold, height = 96, onPick }) {
-      if (!points.length) return h('div', { style: cardHint }, '还没有数据。');
-      const group = Math.max(1, Math.ceil(points.length / 90));
-      const candles = toCandles(points, group);
+      const list = points.filter((p) => !p.empty);
+      if (!list.length) return h('div', { style: cardHint }, '还没有数据。');
+      const group = Math.max(1, Math.ceil(list.length / 90));
+      const candles = toCandles(list.map((p) => ({ ...p, empty: false })), group);
+      const vals = candles.filter((c) => !c.empty);
+      const lo = Math.min(...vals.map((c) => c.close), threshold - 6);
+      const hi = Math.max(...vals.map((c) => c.close), threshold + 2);
+      const span = Math.max(4, hi - lo);
       const W = Math.max(320, candles.length * 9);
-      const volH = height;
-      const up = '#d64541', down = '#2e9b52';
       const step = W / Math.max(candles.length, 1);
-      const cw = Math.max(2, Math.min(9, step * 0.62));
-      const maxC = Math.max(1, ...candles.map((c) => c.count || 0));
-      return h(ScrollBox, { minWidth: W, height: volH + 4 },
-        h('div', { style: { display: 'flex', alignItems: 'flex-end', width: W, height: volH, gap: 0 } },
-          candles.map((c, i) => c.empty ? null : h('div', {
-            key: i, title: `${c.full}：${c.count} 次`,
-            onClick: () => onPick && onPick({ path: undefined, ...c }),
-            style: { width: step, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', alignItems: 'center', cursor: onPick ? 'pointer' : 'default' },
-          },
-            h('div', { style: { width: cw, height: Math.max(1, (c.count / maxC) * (volH - 2)),
-                                background: c.close >= c.open ? up : down, opacity: 0.6, borderRadius: '1px 1px 0 0' } }),
+      const barW = Math.max(3, Math.min(9, step * 0.62));
+      const up = '#2e9b52', down = '#c9453f';
+      const ty = height - ((threshold - lo) / span) * (height - 6) - 2;
+      return h('div', null,
+        h(ScrollBox, { minWidth: W, height: height + 4 },
+          h('div', { style: { position: 'relative', width: W, height } },
+            h('div', { style: { position: 'absolute', left: 0, right: 0, top: Math.max(0, Math.min(height - 1, ty)),
+                                borderTop: '1px dashed #2e9b52', opacity: 0.6 } }),
+            candles.map((c, i) => {
+              if (c.empty) return null;
+              const prev = i > 0 ? candles[i - 1] : null;
+              const base = prev && !prev.empty ? prev.close : c.close;
+              const hgt = Math.max(2, ((c.close - lo) / span) * (height - 6));
+              return h('div', {
+                key: i, title: `${c.full}\n分数 ${c.close.toFixed(1)}（较上一次 ${c.close >= base ? '+' : ''}${(c.close - base).toFixed(1)}）`,
+                onClick: () => onPick && onPick({ path: undefined, ...c }),
+                style: { position: 'absolute', left: i * step + step / 2 - barW / 2, bottom: 0, width: barW,
+                         height: hgt, background: c.close >= base ? up : down, opacity: 0.9,
+                         borderRadius: '2px 2px 0 0', cursor: onPick ? 'pointer' : 'default' },
+              });
+            }),
           )),
-        ));
+        h('div', { style: { ...cardHint, marginTop: 2 } },
+          `柱高按 ${lo.toFixed(0)}~${hi.toFixed(0)} 分区间铺满；绿色上升、红色下降；虚线为通过分 ${threshold}`),
+      );
     }
 
     async function getState() {
@@ -958,7 +973,7 @@ window.__ModuleLoader__.load({
                   .map((x) => h('option', { key: x.path, value: x.path }, x.file || x.path.split('/').pop()))
               : h('option', { value: '' }, '（还没有图纸）')),
           ),
-          selected?.svgPath
+          selected
             ? h('div', {
               ref: previewRef,
               style: { position: 'relative', background: '#fff', borderRadius: 8, height: 420, overflow: 'hidden', cursor: 'grab', touchAction: 'none', overscrollBehavior: 'contain' },
@@ -976,7 +991,7 @@ window.__ModuleLoader__.load({
             },
               h('img', {
                 alt: '原理图预览', draggable: false,
-                src: `${ROUTE}/preview.svg?id=${encodeURIComponent(selected.id)}`,
+                src: `${ROUTE}/preview.svg?id=${encodeURIComponent(selected.id)}&path=${encodeURIComponent(selected.path || '')}`,
                 style: {
                   position: 'absolute', left: '50%', top: '50%', maxWidth: '96%', maxHeight: '96%',
                   transform: `translate(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px)) scale(${zoom})`,

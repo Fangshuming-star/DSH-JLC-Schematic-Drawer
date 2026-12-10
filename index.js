@@ -719,8 +719,15 @@ export function apply(ctx) {
 
     add(`${ROUTE}/preview.svg`, ['GET'], async (request) => {
       const current = loadState();
-      const wanted = new URL(request.url).searchParams.get('id');
-      const entry = wanted ? current.history.find((h) => h.id === wanted) : current.last;
+      const url = new URL(request.url);
+      const wanted = url.searchParams.get('id');
+      let entry = wanted ? current.history.find((h) => h.id === wanted) : current.last;
+      const wantedPath = url.searchParams.get('path');
+      if (!entry && wantedPath) {
+        const norm = (v) => String(v || '').replace(/\\/g, '/').toLowerCase();
+        const target = norm(wantedPath);
+        entry = [...current.history].reverse().find((h) => norm(h.path) === target);
+      }
       const id = entry?.id ?? (wanted || current.last?.id);
       const file = id ? join(workDir(), 'runs', `${id}.svg`) : null;
       if (!file || !existsSync(file)) {
@@ -847,8 +854,15 @@ export function apply(ctx) {
 
     add(`${ROUTE}/report.json`, ['GET'], async (request) => {
       const current = loadState();
-      const wanted = new URL(request.url).searchParams.get('id');
-      const entry = wanted ? current.history.find((h) => h.id === wanted) : current.last;
+      const url = new URL(request.url);
+      const wanted = url.searchParams.get('id');
+      let entry = wanted ? current.history.find((h) => h.id === wanted) : current.last;
+      const wantedPath = url.searchParams.get('path');
+      if (!entry && wantedPath) {
+        const norm = (v) => String(v || '').replace(/\\/g, '/').toLowerCase();
+        const target = norm(wantedPath);
+        entry = [...current.history].reverse().find((h) => norm(h.path) === target);
+      }
       const id = entry?.id ?? (wanted || current.last?.id);
       const file = id ? join(workDir(), 'runs', `${id}.json`) : null;
       if (!file || !existsSync(file)) return json(404, { ok: false });
