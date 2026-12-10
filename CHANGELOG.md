@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.40.2
+
+- 修面板崩溃 `TypeError: h is not a function`：图纸下拉里 `.map((h) => [h.path, h])` 把 createElement 别名 `h` 遮蔽了。
+  全仓库回调参数统一改名为 `x`，并把 `filter` 回调也一起改掉。
+- 新增静态守卫 `scripts/lint-client.mjs`：扫描 `.map((h` / `forEach((h` 与未声明的 `ui`，命中即失败；
+  发版流程改为 `lint-client → node --check → render-test` 三道闸。
+
 ## 0.40.1
 
 - 修面板崩溃 `ReferenceError: ui is not defined`：`useState` 初始化器里引用了组件作用域尚未声明的 `ui`；

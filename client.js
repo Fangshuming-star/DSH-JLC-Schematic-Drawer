@@ -123,7 +123,7 @@ window.__ModuleLoader__.load({
       }
       if (mode === 'runs') {
         const list = history.slice(0, windowN || history.length).reverse();
-        return list.map((h) => ({
+        return list.map((x) => ({
           label: new Date(h.at).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' }),
           full: `${h.file || h.path}\n${new Date(h.at).toLocaleString()}`,
           value: h.score, path: h.path, file: h.file,
@@ -435,8 +435,8 @@ window.__ModuleLoader__.load({
         return i > 0 ? s2.slice(0, i) : s2;
       };
       const allHistory = state?.history || [];
-      const projects = Array.from(new Set(allHistory.map((h) => projectRootOf(h.path)).filter(Boolean)));
-      const history = projRoot ? allHistory.filter((h) => projectRootOf(h.path) === projRoot) : allHistory;
+      const projects = Array.from(new Set(allHistory.map((x) => projectRootOf(x.path)).filter(Boolean)));
+      const history = projRoot ? allHistory.filter((x) => projectRootOf(x.path) === projRoot) : allHistory;
       const todos = state?.todos || [];
       const todoCat = (rule) => {
         if (/^S-(LABEL|NET-LABEL)/.test(rule)) return '标签';
@@ -456,12 +456,12 @@ window.__ModuleLoader__.load({
       const selected = selectedId ? history.find((x) => x.id === selectedId) : state?.last;
 
       const pageHistory = React.useMemo(
-        () => (focusPath ? history.filter((h) => h.path === focusPath).slice().reverse() : []),
+        () => (focusPath ? history.filter((x) => x.path === focusPath).slice().reverse() : []),
         [focusPath, history],
       );
       const pageStats = React.useMemo(() => {
         if (!pageHistory.length) return null;
-        const scores = pageHistory.map((h) => h.score);
+        const scores = pageHistory.map((x) => x.score);
         return {
           runs: pageHistory.length,
           best: Math.max(...scores),
@@ -954,8 +954,8 @@ window.__ModuleLoader__.load({
               },
               style: { ...btn, padding: '1px 6px', fontSize: 12, maxWidth: 240 },
             }, history.length
-              ? Array.from(new Map([...history].reverse().map((h) => [h.path, h])).values())
-                  .map((h) => h('option', { key: h.path, value: h.path }, h.file || h.path.split('/').pop()))
+              ? Array.from(new Map([...history].reverse().map((x) => [x.path, x])).values())
+                  .map((x) => h('option', { key: x.path, value: x.path }, x.file || x.path.split('/').pop()))
               : h('option', { value: '' }, '（还没有图纸）')),
           ),
           selected?.svgPath
