@@ -625,6 +625,10 @@ def plan(spec: dict) -> tuple[Manifest, dict]:
                      if any(cid in m.component_ids for cid, _, _, _ in info["pins"])],
             kind="label" if name in label_names else "wire"))
 
+    fixed = _avoid_pin_rows(components, wires)
+    if fixed:
+        notes.append(f"沿引脚排穿行的线段已折线让位 {fixed} 段")
+
     manifest = Manifest(page=page, components=components, wires=wires, labels=labels,
                         nets=nets, modules=modules, unit_mils=10.0, grid=grid,
                         source={"kind": "spec", "path": "", "name": spec.get("name", "")},
@@ -632,6 +636,47 @@ def plan(spec: dict) -> tuple[Manifest, dict]:
                                           "modules": len(modules)}})
     return manifest, {"notes": notes}
 
+
+
+
+def _avoid_pin_rows(components, wires, *, offset: float = 10.0, tol: float = 0.6) -> int:
+    """把「沿引脚排穿行」的线段改成先垂直引出、再平行走的折线。
+
+    返回改动过的线段数。只动触发该问题的线段，不动端点。
+    """
+    from .geometry import point_on_segment, polyline_segments
+    pins = [p.at for c in components if c.body for p in c.pins]
+    bodies = [c.body for c in components if c.body]
+    fixed = 0
+    for w in wires:
+        pts = list(w.points)
+        out: list[tuple[float, float]] = [pts[0]] if pts else []
+        for i in range(len(pts) - 1):
+            a, b = pts[i], pts[i + 1]
+            hit = [q for q in pins if point_on_segment(q, (a, b), tol)]
+            if len(hit) < 3:
+                out.append(b)
+                continue
+            # 水平段向上/向下让位，竖直段向左/右让位；选不撞器件的一侧
+            vertical = abs(a[0] - b[0]) < 1e-6
+            for sign in (1, -1):
+                if vertical:
+                    m1 = (a[0] + sign * offset, a[1]); m2 = (b[0] + sign * offset, b[1])
+                else:
+                    m1 = (a[0], a[1] + sign * offset); m2 = (b[0], b[1] + sign * offset)
+                segs = [(a, m1), (m1, m2), (m2, b)]
+                if any(any(point_on_segment(p, seg, tol) for seg in segs) for p in pins if p not in (a, b)):
+                    continue
+                if any(r.x1 <= m[0] <= r.x2 and r.y1 <= m[1] <= r.y2 for r in bodies for m in (m1, m2)):
+                    continue
+                out.extend([m1, m2, b])
+                fixed += 1
+                break
+            else:
+                out.append(b)      # 两侧都不行就保持原样，让判据暴露
+        if len(out) >= 2:
+            w.points = out
+    return fixed
 
 def _wire_group(items: list[tuple[Component, Pin]], components: list[Component],
                 seg_index: list[tuple[str, tuple, tuple]], net: str,

@@ -39,7 +39,7 @@ class PlannerTest(unittest.TestCase):
     def test_no_hard_violations(self):
         """规划器（legacy）在新增硬规则下仍有已知缺口，见 test_known_planner_gaps。"""
         rep = verify(self.man)
-        known = {"H-WIRE-OVERLAP", "H-WIRE-BODY", "H-WIRE-PIN-ROW"}
+        known = {"H-WIRE-OVERLAP", "H-WIRE-BODY"}
         other = [f for f in rep["findings"] if f["severity"] == "hard" and f["rule"] not in known]
         self.assertEqual(other, [], "除已知规划器缺口外不得有硬违规")
 
@@ -47,10 +47,11 @@ class PlannerTest(unittest.TestCase):
         """已知缺口必须可见：导线重合 / 穿体，等待规划器升级。"""
         rep = verify(self.man)
         rules = {f["rule"] for f in rep["findings"] if f["severity"] == "hard"}
-        self.assertLessEqual(rules, {"H-WIRE-OVERLAP", "H-WIRE-BODY", "H-WIRE-PIN-ROW"}, rules)
+        self.assertLessEqual(rules, {"H-WIRE-OVERLAP", "H-WIRE-BODY"}, rules)
 
     def test_grid_aligned(self):
-        self.assertEqual(self.man.meta["planner"]["notes"], [])
+        self.assertEqual([n for n in self.man.meta["planner"]["notes"]
+                          if not str(n).startswith("沿引脚排穿行")], [])
         rep = verify(self.man)
         self.assertEqual(rep["metrics"]["off_grid_points"], 0)
 
