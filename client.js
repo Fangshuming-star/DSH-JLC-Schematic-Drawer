@@ -338,6 +338,7 @@ window.__ModuleLoader__.load({
       const [path, setPath] = React.useState('');
       const [selectedId, setSelectedId] = React.useState(null);
       const [toast, setToast] = React.useState('');
+      const [projRoot, setProjRoot] = React.useState(() => (ui && ui.projectRoot) || '');
 
       const refresh = React.useCallback(async () => {
         try {
@@ -427,7 +428,14 @@ window.__ModuleLoader__.load({
       const dragRef = React.useRef(null);
       const previewRef = React.useRef(null);
       const uiSynced = React.useRef(false);
-      const history = state?.history || [];
+      const projectRootOf = (p) => {
+        const s2 = String(p || '').replace(/\\/g, '/');
+        const i = s2.toLowerCase().indexOf('/sch/');
+        return i > 0 ? s2.slice(0, i) : s2;
+      };
+      const allHistory = state?.history || [];
+      const projects = Array.from(new Set(allHistory.map((h) => projectRootOf(h.path)).filter(Boolean)));
+      const history = projRoot ? allHistory.filter((h) => projectRootOf(h.path) === projRoot) : allHistory;
       const todos = state?.todos || [];
       const todoCat = (rule) => {
         if (/^S-(LABEL|NET-LABEL)/.test(rule)) return '标签';
@@ -926,7 +934,29 @@ window.__ModuleLoader__.load({
 
         /* ── 预览 ── */
         h('div', { style: card },
-          h('div', { style: cardHead }, h('span', { style: cardTitle }, '图纸预览'), h('span', { style: cardHint }, '引擎渲染的 SVG，和 EDA 显示有细微差别')),
+          h('div', { style: cardHead },
+            h('span', { style: cardTitle }, '图纸预览'),
+            h('span', { style: cardHint }, '引擎渲染的 SVG，和 EDA 显示有细微差别'),
+            h('span', { style: { flex: 1 } }),
+            projects.length ? h('select', {
+              value: projRoot, title: '选择项目',
+              onChange: (e) => { setProjRoot(e.target.value); saveUi({ projectRoot: e.target.value }); setSelectedId(null); },
+              style: { ...btn, padding: '1px 6px', fontSize: 12, maxWidth: 220 },
+            }, h('option', { value: '' }, '全部项目'),
+               projects.map((r) => h('option', { key: r, value: r }, r.split('/').slice(-1)[0] || r))) : null,
+            h('select', {
+              value: (selectedId ? (history.find((x) => x.id === selectedId)?.path || '') : (selected?.path || '')),
+              title: '选择图纸',
+              onChange: (e) => {
+                const hit = [...history].reverse().find((x) => x.path === e.target.value);
+                if (hit) { setSelectedId(hit.id); setPath(hit.path); }
+              },
+              style: { ...btn, padding: '1px 6px', fontSize: 12, maxWidth: 240 },
+            }, history.length
+              ? Array.from(new Map([...history].reverse().map((h) => [h.path, h])).values())
+                  .map((h) => h('option', { key: h.path, value: h.path }, h.file || h.path.split('/').pop()))
+              : h('option', { value: '' }, '（还没有图纸）')),
+          ),
           selected?.svgPath
             ? h('div', {
               ref: previewRef,
