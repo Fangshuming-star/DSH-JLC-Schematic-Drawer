@@ -146,6 +146,10 @@ function runVerify(inputPath, state) {
     last.tampered = true;
     last.passed = false;
   }
+  last.mustContinue = !last.passed;
+  last.continueText = last.mustContinue
+    ? `本页未达标（score ${last.score} < ${last.threshold} 或 hard ${last.hard} > 0）。不得收工：继续修本页并用 jlc_schematic_verify 复验，直到 hard=0 且 score>=${last.threshold}。`
+    : '本页已达标。';
   return { ok: true, last, gate };
 }
 
@@ -308,6 +312,15 @@ export function apply(ctx) {
         ui: current.ui,
         gate: gateStatus(current),
         progress: progressOf(current),
+        reminder: (() => {
+          const prog = progressOf(current);
+          if (!prog.total || !prog.remaining.length) return null;
+          return {
+            at: new Date().toISOString(),
+            remaining: prog.remaining.map((p) => p.file),
+            text: `仍有 ${prog.remaining.length} 页未达标（阈值 ${current.threshold}），不得收工；继续修并复验。`,
+          };
+        })(),
         ncPins: current.ncPins,
         lang: current.lang,
         previewUrl: current.last ? `${ROUTE}/preview.svg?id=${current.last.id}` : null,
@@ -355,6 +368,9 @@ export function apply(ctx) {
       const prog = markDone(current);
       return json(200, {
         ok: true, todosAdded: addedTodos, gate: result.gate, progress: prog,
+        reminder: prog.remaining.length
+          ? { remaining: prog.remaining.map((p) => p.file), text: `仍有 ${prog.remaining.length} 页未达标（阈值 ${current.threshold}），不得收工。` }
+          : null,
         ...current, previewUrl: `${ROUTE}/preview.svg?id=${result.last.id}`,
       });
     }, 'jlc-sch: verify route');
@@ -540,6 +556,9 @@ export function apply(ctx) {
           ok: true,
           todosAdded: addedTodos,
           gate: result.gate,
+          mustContinue: result.last.mustContinue,
+          continueText: result.last.continueText,
+          reminder: prog.remaining.length ? { remaining: prog.remaining.map((p) => p.file) } : null,
           progress: { total: prog.total, passed: prog.passed, remaining: prog.remaining.map((p) => p.file) },
           verdict: result.last.verdict,
           score: result.last.score,

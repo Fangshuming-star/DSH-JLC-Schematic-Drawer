@@ -532,6 +532,15 @@ window.__ModuleLoader__.load({
             h('div', { style: cardHint }, '当前引擎文件 / 阈值 / NC 配置与锁定值不一致，本次分数不予认可；请核对后点「按当前判据重新锁定」。'))
           : null,
 
+        state?.reminder ? h('div', {
+          style: { ...card, borderColor: '#b3261e', background: 'rgba(179,38,30,.08)' },
+        },
+          h('div', { style: { color: '#b3261e', fontWeight: 700, marginBottom: 4 } },
+            `未达标 ${state.reminder.remaining.length} 页 —— 不得收工`),
+          h('div', { style: cardHint }, state.reminder.text),
+          h('div', { style: { fontSize: 12, marginTop: 4 } }, state.reminder.remaining.slice(0, 8).join(' · ')),
+        ) : null,
+
         /* ── 本轮结果 ── */
         h('div', { style: card },
           h('div', { style: cardHead }, h('span', { style: cardTitle }, '本轮结果'), h('span', { style: cardHint }, '这一页的判定、数量与耗时')),
@@ -542,6 +551,7 @@ window.__ModuleLoader__.load({
                 h('span', null, `硬违规 ${selected.hard}`),
                 h('span', null, `软违规 ${selected.soft}`),
                 h('span', { style: { opacity: 0.7 } }, `${selected.durationMs ?? '—'} ms`),
+                selected.mustContinue ? chip('未达标·须继续', '#b3261e') : null,
               ),
               h('div', { style: { ...cardHint, marginTop: 4 } }, `${selected.file} · ${new Date(selected.at).toLocaleString()}`),
             )
