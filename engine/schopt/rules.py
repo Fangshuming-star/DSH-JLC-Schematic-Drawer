@@ -39,6 +39,7 @@ class RulesConfig:
     max_crossings: int = 40
     pin_float_severity: str = SOFT
     overlap_tolerance: float = 1.0          # 导线共线重合判定（长度）
+    min_stub_len: float = 8.0
     label_rot_penalty_on: bool = False  # EDA 渲染会自动保持文字方向，默认关闭，避免误判
     # 跨页信号网白名单（通配符）：命中则允许保留 1 个标签，其余按本地网算 0 个
     global_nets: list[str] = field(default_factory=list)
@@ -81,6 +82,10 @@ class RulesConfig:
         "S-WIRE-DANGLING": 2.0,
         "S-NET-ORPHAN": 2.0,
         "S-PART-LABEL-ONLY": 2.0,
+        "S-TRUNK-MISSING": 3.0,
+        "S-STUB-SHORT": 1.0,
+        "S-CAP-HORIZ": 1.0,
+        "S-RAIL-SIDE": 1.0,
         "S-LABEL-ONLY-PAGE": 2.0,
         "S-PAGE-UNBOUND": 1.0,
     })
@@ -1275,11 +1280,139 @@ def check_part_label_only(man: Manifest, cfg: RulesConfig) -> list[Finding]:
         ))
     return out
 
+
+POWER_RE = ("+", "VCC", "VDD", "VBAT", "VIN", "V5", "V3V3")
+
+
+def _is_power(name: str) -> bool:
+    n = (name or "").upper()
+    return n.startswith("+") or any(k in n for k in ("VCC", "VDD", "VBAT", "VIN"))
+
+
+def check_trunk_missing(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """同页同网 >=3 个引脚却没有一条共用导线（全靠标签连）→ 应该用干线。"""
+    from .geometry import point_on_segment, polyline_segments
+    out: list[Finding] = []
+    segs_by_net: dict[str, list] = {}
+    for w in man.wires:
+        segs_by_net.setdefault(w.net or "", []).extend(polyline_segments(w.points))
+    pins = {c.id: c for c in man.components if not _nonpart(c)}
+    labels_by_net: dict[str, int] = {}
+    for l in man.labels:
+        labels_by_net[l.net or ""] = labels_by_net.get(l.net or "", 0) + 1
+    for net in man.nets:
+        if len(net.pins) < 3 or _is_power(net.name):
+            continue
+        on_wire = 0
+        for (cid, num) in net.pins:
+            c = pins.get(cid)
+            if not c:
+                continue
+            for pin in c.pins:
+                if str(pin.number) == str(num):
+                    if any(point_on_segment(pin.at, seg, 0.6)
+                           for seg in segs_by_net.get(net.name, [])):
+                        on_wire += 1
+                    break
+        if on_wire >= 2 or labels_by_net.get(net.name, 0) < 2:
+            continue
+        out.append(Finding(
+            rule="S-TRUNK-MISSING", severity=SOFT,
+            message=(f"网络 {net.name} 有 {len(net.pins)} 个引脚，但只有 {on_wire} 个落在导线上，"
+                     f"却用了 {labels_by_net.get(net.name, 0)} 个同名标签——应当用一条干线连起来"),
+            elements=[_el("net", net.name or "")],
+            suggest=["同页同网的多个脚用一条公共导线串起来（干线）",
+                     "标签只留给跨页或跨模块的长距离连接"],
+            penalty=cfg.weight["S-TRUNK-MISSING"],
+        ))
+    return out
+
+
+def check_stub_short(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """从引脚引出的第一段太短（<8 单位）→ 会压引脚名/贴本体。"""
+    from .geometry import polyline_segments
+    out: list[Finding] = []
+    pins = [p.at for c in man.components if not _nonpart(c) for p in c.pins]
+    for w in man.wires:
+        pts = list(w.points)
+        if len(pts) < 2:
+            continue
+        for idx in (0, len(pts) - 2):
+            a, b = pts[idx], pts[idx + 1]
+            if not any(abs(a[0] - p[0]) <= 0.6 and abs(a[1] - p[1]) <= 0.6 for p in pins):
+                continue
+            length = abs(a[0] - b[0]) + abs(a[1] - b[1])
+            if length >= cfg.min_stub_len:
+                continue
+            out.append(Finding(
+                rule="S-STUB-SHORT", severity=SOFT,
+                message=f"导线 {w.id} 从引脚只引出 {length:.0f} 单位（<{cfg.min_stub_len:.0f}），拐角会贴住引脚名",
+                elements=[_el("wire", w.id, net=w.net)],
+                geometry={"point": list(a), "length": round(length, 1)},
+                suggest=[f"从引脚先垂直引出 ≥{cfg.min_stub_len:.0f} 单位，再拐弯"],
+                penalty=cfg.weight["S-STUB-SHORT"],
+            ))
+    return out
+
+
+def check_cap_orientation(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """跨电源/地的电容应竖放（90/270），横放会让极性和走线难读。"""
+    out: list[Finding] = []
+    net_of_pin = {}
+    for net in man.nets:
+        for (cid, num) in net.pins:
+            net_of_pin[(cid, str(num))] = net.name
+    for c in man.components:
+        if _nonpart(c) or not str(c.ref).upper().startswith("C") or len(c.pins) != 2:
+            continue
+        names = [net_of_pin.get((c.id, str(p.number)), "") for p in c.pins]
+        if not (any(_is_power(n) for n in names) and any(("GND" in (n or "").upper()) for n in names)):
+            continue
+        if abs(float(c.rotation or 0) % 180.0) < 45.0:
+            out.append(Finding(
+                rule="S-CAP-HORIZ", severity=SOFT,
+                message=f"{c.ref} 跨在电源与地之间却横放（rotation={c.rotation:g}），极性与走线方向都难读",
+                elements=[_comp_el(c)],
+                suggest=["跨 +V/GND 的电容统一竖放（90°），上端接 +V 干线、下端接 GND 干线"],
+                penalty=cfg.weight["S-CAP-HORIZ"],
+            ))
+    return out
+
+
+def check_rail_side(man: Manifest, cfg: RulesConfig) -> list[Finding]:
+    """电源标签应在页面上半、GND 标签在下半，符合自上而下的读图习惯。"""
+    out: list[Finding] = []
+    if not man.labels:
+        return out
+    ys = [l.y for l in man.labels]
+    mid = (min(ys) + max(ys)) / 2.0
+    for l in man.labels:
+        name = (l.net or l.text or "").upper()
+        if _is_power(name) and l.y < mid - 1:
+            out.append(Finding(
+                rule="S-RAIL-SIDE", severity=SOFT,
+                message=f"电源标签 {l.text or l.net} 位于页面下半（y={l.y:g}），与「电源在上」的读图习惯相反",
+                elements=[_el("label", l.id, text=l.text, net=l.net)],
+                suggest=["把 +V 干线/标签移到页面上方，GND 移到下方"],
+                penalty=cfg.weight["S-RAIL-SIDE"],
+            ))
+        elif "GND" in name and l.y > mid + 1:
+            out.append(Finding(
+                rule="S-RAIL-SIDE", severity=SOFT,
+                message=f"GND 标签位于页面上半（y={l.y:g}），与「GND 在下」的读图习惯相反",
+                elements=[_el("label", l.id, text=l.text, net=l.net)],
+                suggest=["把 GND 干线/标签移到页面下方"],
+                penalty=cfg.weight["S-RAIL-SIDE"],
+            ))
+    return out
+
 ALL_CHECKS = ALL_CHECKS + (check_diagonal, check_wire_overlap,
                            check_label_orientation, check_label_excess,
                            check_label_only_pin, check_whitespace, check_underdrawn, check_module_gap,
                            check_wire_dangling, check_page_overflow, check_net_orphan,
-                           check_page_unbound, check_wire_pin_row, check_part_label_only)
+                           check_page_unbound, check_wire_pin_row, check_part_label_only,
+                           check_trunk_missing, check_stub_short,
+                           check_cap_orientation, check_rail_side)
 
 
 def run_rules(man: Manifest, cfg: RulesConfig | None = None) -> list[Finding]:

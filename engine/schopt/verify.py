@@ -134,9 +134,11 @@ SUBJECTS: dict[str, set[str]] = {
                     "H-WIRE-OVERLAP", "H-WIRE-PIN-ROW", "S-COMP-TIGHT"},
     "labels": {"S-LABEL-COMP", "S-LABEL-LABEL", "S-LABEL-HEAVY", "S-LABEL-REDUNDANT",
                "S-LABEL-WIRE", "S-NET-LABEL-EXCESS", "S-LABEL-ROT", "H-DUP-REF"},
-    "routing": {"S-WIRE-DUP", "S-CROSS", "S-PARALLEL", "S-WIRE-CORRIDOR"},
+    "routing": {"S-WIRE-DUP", "S-CROSS", "S-PARALLEL", "S-WIRE-CORRIDOR",
+                "S-TRUNK-MISSING", "S-STUB-SHORT"},
     "layout": {"H-OFF-PAGE", "H-CONTENT-OVERFLOW", "S-MODULE-SPARSE", "S-PLACEMENT-GAIN",
-               "S-MISALIGNED", "S-WHITESPACE", "S-MODULE-GAP", "S-PAGE-UNBOUND"},
+               "S-MISALIGNED", "S-WHITESPACE", "S-MODULE-GAP", "S-PAGE-UNBOUND",
+               "S-CAP-HORIZ", "S-RAIL-SIDE"},
 }
 
 SUBJECT_LABEL = {
